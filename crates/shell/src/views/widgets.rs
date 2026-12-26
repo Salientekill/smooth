@@ -313,7 +313,7 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         None => letter(ui.p, &c, &p.maker, icon),
     }
     h.cut_left(9.0);
-    if now - p.seen > 1800 {
+    if p.old(now) {
         let old = tr("Last seen {} ago").replace("{}", &span(now - p.seen));
         let w = ui.p.measure(&old, 11.5, 400) + 4.0;
         ui.right(&old, h.cut_right(w), 11.5, 400, c.faint);

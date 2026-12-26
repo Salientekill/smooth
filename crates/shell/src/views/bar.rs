@@ -99,7 +99,12 @@ fn detail(st: &State, i: Island) -> String {
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
-            let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
+            let all: Vec<_> = on_bar(st)
+                .map(|(p, w)| {
+                    let old = if p.old(utc(st)) { format!(" ({})", tr("Last seen {} ago").replace("{}", &span(utc(st) - p.seen))) } else { String::new() };
+                    format!("{} {}{old}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))
+                })
+                .collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
@@ -150,6 +155,17 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
 fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
     let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
     st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
+}
+
+/// The ring of an account and the empty part of it. Old numbers are pale: they may be wrong by now.
+fn ring_colors(st: &State, p: &smooth_core::usage::Plan, v: f32) -> (Color, Color) {
+    let c = &st.pal;
+    let own = st.cfg.ai.service_color(&p.maker);
+    let ring = own.unwrap_or_else(|| load_color(c, v));
+    if p.old(utc(st)) {
+        return (ring.alpha(0.4), c.track);
+    }
+    (ring, own.map_or_else(|| load_track(c, v), |col| col.alpha(0.25)))
 }
 
 pub fn percent(v: f32) -> String {
@@ -401,15 +417,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.add(24.0, |ui, r| {
                     for (i, (p, w)) in on_bar(st).take(3).enumerate() {
                         let v = w.used / 100.0;
-                        ui.p.ring(
-                            r.cx(),
-                            r.cy(),
-                            10.6 - 3.7 * i as f32,
-                            2.3,
-                            cfg.shown(v),
-                            cfg.service_color(&p.maker).unwrap_or_else(|| load_color(&c, v)),
-                            cfg.service_color(&p.maker).map_or_else(|| load_track(&c, v), |col| col.alpha(0.25)),
-                        );
+                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), ring_colors(st, p, v).0, ring_colors(st, p, v).1);
                     }
                 });
                 f.x += (f.h - 24.0) / 2.0;
@@ -420,23 +428,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let shown = cfg.shown(v);
                 f.gap(if any { 12.0 } else { 0.0 });
                 any = true;
-                f.add(20.0, |ui, r| {
-                    ui.p.ring(
-                        r.cx(),
-                        r.cy(),
-                        8.5,
-                        3.0,
-                        shown,
-                        cfg.service_color(&p.maker).unwrap_or_else(|| load_color(&c, v)),
-                        cfg.service_color(&p.maker).map_or_else(|| load_track(&c, v), |col| col.alpha(0.25)),
-                    )
-                });
+                f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, shown, ring_colors(st, p, v).0, ring_colors(st, p, v).1));
                 f.gap(7.0);
                 if cfg.detail == Detail::Names {
                     f.text(&p.name, 12.5, 400, c.dim);
                     f.gap(5.0);
                 }
-                f.sized(&percent(shown), "88%", 13.0, 600, c.text);
+                f.sized(&percent(shown), "88%", 13.0, 600, if p.old(utc(st)) { c.faint } else { c.text });
             }
             if !any {
                 f.icon(g::BOLT, 14.0, c.dim);

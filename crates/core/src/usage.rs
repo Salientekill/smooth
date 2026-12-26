@@ -71,6 +71,10 @@ impl Window {
 }
 
 impl Plan {
+    /// Nobody has written the numbers down for a while, so they can be different by now.
+    pub fn old(&self, now: i64) -> bool {
+        now - self.seen > 1800
+    }
     /// The one number that stands for the whole plan.
     pub fn main(&self, which: Number, now: i64) -> Option<Window> {
         // A limit on everything says more than one on a single model.
@@ -366,6 +370,11 @@ mod tests {
     fn unrelated_session_events_are_not_usage_readings() {
         let quoted = r#"{"type":"response_item","payload":{"rate_limits":{"primary":{"used_percent":1,"resets_at":900}}}}"#;
         assert_eq!(codex(quoted, 135), None);
+    }
+    #[test]
+    fn numbers_grow_old() {
+        let p = Plan { seen: 1000, ..Default::default() };
+        assert!(!p.old(1000) && !p.old(2800) && p.old(2801));
     }
     #[test]
     fn a_separate_limit_is_not_the_codex_plan() {

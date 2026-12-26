@@ -556,3 +556,4 @@ km/h = km/h
 Auto = 自動
 Skip API keys and secrets = 略過 API 金鑰和機密
 Leaves tokens, private keys and secret values out of what you copy = 從剪貼簿歷史記錄中排除權杖、私密金鑰和機密值
+Show greeting in the pill = 在膠囊中顯示問候語

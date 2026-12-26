@@ -556,3 +556,4 @@ km/h = km/h
 Auto = Otomatik
 Skip API keys and secrets = API anahtarlarını ve sırları atla
 Leaves tokens, private keys and secret values out of what you copy = Belirteçleri, özel anahtarları ve gizli değerleri pano geçmişinden çıkarır
+Show greeting in the pill = Kapsülde selamlamayı göster

@@ -554,3 +554,4 @@ km/h = km/h
 Auto = Auto
 Skip API keys and secrets = Exclure les clés API et secrets
 Leaves tokens, private keys and secret values out of what you copy = Exclut les jetons, clés privées et valeurs secrètes de l’historique du presse-papiers
+Show greeting in the pill = Afficher le message de bienvenue dans la pastille

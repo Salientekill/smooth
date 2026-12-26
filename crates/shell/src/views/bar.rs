@@ -533,7 +533,7 @@ pub fn greeting(st: &State) -> String {
         18..=22 => tr("Good evening"),
         _ => tr("Good night"),
     };
-    let name = if st.cfg.general.name.is_empty() { st.user.split(' ').next().unwrap_or("") } else { &st.cfg.general.name };
+    let name = st.cfg.general.display_name(&st.user);
     if name.is_empty() {
         hello.into()
     } else {
@@ -556,6 +556,12 @@ fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
         Pill::Idle => {
+            if !st.cfg.general.show_greeting {
+                f.gap(12.0);
+                f.add(26.0, |ui, r| ui.p.icon(g::HOME, r, 15.0, c.dim));
+                f.gap(12.0);
+                return;
+            }
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
             f.gap(9.0);

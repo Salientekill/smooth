@@ -557,3 +557,4 @@ km/h = km/h
 Auto = Tự động
 Skip API keys and secrets = Bỏ qua khóa API và bí mật
 Leaves tokens, private keys and secret values out of what you copy = Loại mã thông báo, khóa riêng và giá trị bí mật khỏi lịch sử bộ nhớ tạm
+Show greeting in the pill = Hiển thị lời chào trong viên thuốc

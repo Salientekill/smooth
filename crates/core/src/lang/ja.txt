@@ -556,3 +556,4 @@ km/h = km/h
 Auto = 自動
 Skip API keys and secrets = API キーと機密情報を除外
 Leaves tokens, private keys and secret values out of what you copy = トークン、秘密鍵、機密値をクリップボード履歴から除外します
+Show greeting in the pill = ピルに挨拶を表示

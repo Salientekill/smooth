@@ -150,6 +150,8 @@ pub struct General {
     /// `auto`, or the code of one of the languages in `i18n`.
     pub language: String,
     pub name: String,
+    /// Show the time-of-day greeting when the pill is idle.
+    pub show_greeting: bool,
     pub size: Size,
     pub replace_taskbar: bool,
     pub win_key: bool,
@@ -309,6 +311,7 @@ impl Default for General {
         Self {
             language: crate::i18n::AUTO.into(),
             name: String::new(),
+            show_greeting: true,
             size: Size::Normal,
             replace_taskbar: true,
             win_key: true,
@@ -320,6 +323,13 @@ impl Default for General {
             welcomed: false,
             updates: true,
         }
+    }
+}
+impl General {
+    /// Use the configured name, or the first name from Windows when it is empty.
+    pub fn display_name<'a>(&'a self, system: &'a str) -> &'a str {
+        let name = self.name.trim();
+        if name.is_empty() { system.split_whitespace().next().unwrap_or("") } else { name }
     }
 }
 impl Default for Look {
@@ -482,6 +492,19 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn greeting_name_and_visibility_survive_old_and_new_settings() {
+        let mut c = Config::parse("[general]\nname = \"  Ana Silva  \"\n");
+        assert!(c.general.show_greeting);
+        assert_eq!(c.general.display_name("Marcos Silva"), "Ana Silva");
+        c.general.name.clear();
+        c.general.show_greeting = false;
+        let c = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert!(!c.general.show_greeting);
+        assert_eq!(c.general.display_name("Marcos Silva"), "Marcos");
+        assert_eq!(c.general.display_name(""), "");
+    }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

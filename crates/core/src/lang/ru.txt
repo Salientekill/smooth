@@ -553,3 +553,4 @@ km/h = км/ч
 Auto = Авто
 Skip API keys and secrets = Пропускать ключи API и секреты
 Leaves tokens, private keys and secret values out of what you copy = Исключает токены, закрытые ключи и секретные значения из истории буфера обмена
+Show greeting in the pill = Показывать приветствие в капсуле

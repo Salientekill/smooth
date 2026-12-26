@@ -559,4 +559,7 @@ End matching app instances = Ukončit odpovídající instance aplikace
 Changes could not be saved = Změny se nepodařilo uložit
 Some changes could not be saved. Retry? Choose No to exit without saving. = Některé změny se nepodařilo uložit. Zkusit znovu? Volbou Ne ukončíte aplikaci bez uložení.
 Temperature = Teplota
+Graphics card = Grafická karta
+More sensors = Další senzory
+Approximate = Přibližně
 Windows thermal zone = Tepelná zóna Windows

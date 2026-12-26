@@ -204,6 +204,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
+        "heat" => What::Quick(Quick::Heat),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
@@ -619,8 +620,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
+    let sensor = |part, name: &str, celsius, others: &[f32], limits| os::thermal::Sensor { part, name: name.into(), celsius, others: others.into(), limits };
     st.stats = os::stats::Stats {
         temperature: Some(os::thermal::Reading { celsius: 48.0, source: os::thermal::Source::Cpu }),
+        sensors: Some(vec![
+            sensor(os::thermal::Part::Cpu, "", 48.0, &[], (85.0, 95.0)),
+            sensor(os::thermal::Part::Graphics, "NVIDIA GeForce RTX 4050 Laptop", 87.0, &[], (85.0, 95.0)),
+            sensor(os::thermal::Part::Drive, "SM2P41C8-512GC5", 40.0, &[41.0, 44.0], (86.0, 93.0)),
+            sensor(os::thermal::Part::Zone, "TZ01", 47.0, &[], (85.0, 95.0)),
+        ]),
         cpu: 0.41,
         mem_used: 27 * GB,
         mem_total: 32 * GB,

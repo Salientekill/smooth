@@ -564,4 +564,7 @@ End matching app instances = Kết thúc các phiên bản ứng dụng phù h�
 Changes could not be saved = Không thể lưu thay đổi
 Some changes could not be saved. Retry? Choose No to exit without saving. = Không thể lưu một số thay đổi. Thử lại? Chọn Không để thoát mà không lưu.
 Temperature = Nhiệt độ
+Graphics card = Card đồ họa
+More sensors = Cảm biến khác
+Approximate = Gần đúng
 Windows thermal zone = Vùng nhiệt Windows

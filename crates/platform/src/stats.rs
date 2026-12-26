@@ -27,6 +27,8 @@ pub struct Disk {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stats {
     pub temperature: Option<crate::thermal::Reading>,
+    /// Every sensor there is; `None` when nobody asked.
+    pub sensors: Option<Vec<crate::thermal::Sensor>>,
     /// 0–1.
     pub cpu: f32,
     pub mem_used: u64,
@@ -64,7 +66,7 @@ fn cpu_times() -> (u64, u64) {
 }
 
 impl Sampler {
-    pub fn sample(&mut self, disks: bool, disk_activity: bool, temperature: bool) -> Stats {
+    pub fn sample(&mut self, disks: bool, disk_activity: bool, temperature: bool, sensors: bool) -> Stats {
         let (idle, total) = cpu_times();
         let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
         let first = self.cpu.1 == 0;
@@ -85,6 +87,7 @@ impl Sampler {
         }
         Stats {
             temperature: if temperature { self.thermal.sample() } else { None },
+            sensors: sensors.then(|| self.thermal.all()),
             cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 },
             mem_used: m.ullTotalPhys - m.ullAvailPhys,
             mem_total: m.ullTotalPhys,
@@ -266,7 +269,7 @@ mod tests {
     fn sample_skips_disks_and_clears_drive_history_when_unused() {
         let mut s = Sampler::default();
         s.drives.insert(0, (10, 20));
-        let out = s.sample(false, false, false);
+        let out = s.sample(false, false, false, false);
         assert!(out.disks.is_empty());
         assert!(s.drives.is_empty());
     }

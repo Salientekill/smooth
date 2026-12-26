@@ -562,4 +562,7 @@ End matching app instances = 结束匹配的应用实例
 Changes could not be saved = 无法保存更改
 Some changes could not be saved. Retry? Choose No to exit without saving. = 部分更改无法保存。是否重试？选择“否”可不保存并退出。
 Temperature = 温度
+Graphics card = 显卡
+More sensors = 其他传感器
+Approximate = 近似值
 Windows thermal zone = Windows 热区域

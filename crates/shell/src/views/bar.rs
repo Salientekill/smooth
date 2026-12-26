@@ -208,6 +208,10 @@ pub fn degrees(st: &State, t: f32) -> String {
     let t = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { t * 1.8 + 32.0 } else { t };
     format!("{}°", t.round() as i32)
 }
+/// With the unit, unlike the weather: a bare number on the bar could be anything.
+pub fn heat(st: &State, t: f32) -> String {
+    format!("{}{}", degrees(st, t), if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { "F" } else { "C" })
+}
 pub fn net_glyph(st: &State) -> char {
     let n = &st.net;
     if n.name.is_empty() {
@@ -288,7 +292,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if st.cfg.bar.temperature {
                 let (value, source) = match st.stats.temperature {
                     Some(r) => (
-                        format!("{}{:.0}°C", if r.source == os::thermal::Source::WindowsZone { "~" } else { "" }, r.celsius),
+                        format!("{}{}", if r.source == os::thermal::Source::WindowsZone { "~" } else { "" }, heat(st, r.celsius)),
                         match r.source {
                             os::thermal::Source::Cpu => tr("Processor"),
                             os::thermal::Source::WindowsZone => tr("Windows thermal zone"),
@@ -296,7 +300,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     ),
                     None => ("—°C".to_owned(), tr("Not available")),
                 };
-                chunk(f, tr("Temperature"), source.to_owned(), Act::Open(What::Settings(Page::Bar)), &mut |f| {
+                chunk(f, tr("Temperature"), source.to_owned(), Act::Toggle(What::Quick(Quick::Heat)), &mut |f| {
                     f.text(&value, 13.0, 600, c.dim);
                 });
             }

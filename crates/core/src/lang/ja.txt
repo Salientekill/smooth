@@ -562,4 +562,7 @@ End matching app instances = 一致するアプリのインスタンスを終了
 Changes could not be saved = 変更を保存できませんでした
 Some changes could not be saved. Retry? Choose No to exit without saving. = 一部の変更を保存できませんでした。再試行しますか？ 保存せずに終了するには「いいえ」を選択してください。
 Temperature = 温度
+Graphics card = グラフィックス カード
+More sensors = その他のセンサー
+Approximate = おおよその値
 Windows thermal zone = Windows の温度ゾーン

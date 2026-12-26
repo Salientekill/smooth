@@ -564,4 +564,7 @@ End matching app instances = Finalizar las instancias coincidentes de la aplicac
 Changes could not be saved = No se pudieron guardar los cambios
 Some changes could not be saved. Retry? Choose No to exit without saving. = No se pudieron guardar algunos cambios. ¿Reintentar? Elige No para salir sin guardar.
 Temperature = Temperatura
+Graphics card = Tarjeta gráfica
+More sensors = Más sensores
+Approximate = Aproximada
 Windows thermal zone = Zona térmica de Windows

@@ -541,7 +541,8 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && (self.st.cfg.bar.temperature || self.st.cfg.bar.order.iter().any(measured));
+        let heat = self.panel() == Some(&What::Quick(Quick::Heat));
+        let stats = heat || widget.is_some_and(|i| measured(&i)) || bar && (self.st.cfg.bar.temperature || self.st.cfg.bar.order.iter().any(measured));
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -616,6 +617,7 @@ impl App {
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
+                    sensors: self.panel() == Some(&What::Quick(Quick::Heat)),
                     temperature: bar && self.st.cfg.bar.temperature,
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
@@ -1099,6 +1101,11 @@ impl App {
                 }
                 while st.traffic.len() > 60 {
                     st.traffic.pop_front();
+                }
+                // The bar shows whole degrees, so most readings change nothing there.
+                let shown = |s: &os::stats::Stats| s.temperature.map(|t| (t.source, t.celsius.round()));
+                if shown(&st.stats) != shown(&s) || st.stats.sensors != s.sensors {
+                    self.dirty |= topic::HEAT;
                 }
                 st.stats = s;
                 if let Some(t) = top {
@@ -1832,6 +1839,7 @@ impl App {
                         self.forget_password();
                         self.after(Tick::Rescan, 0);
                     }
+                    Quick::Heat => self.later(Tick::Stats, 0),
                     Quick::Main => {
                         let _ = self.to.net.send(net::Cmd::Refresh);
                     }

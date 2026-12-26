@@ -561,4 +561,7 @@ End matching app instances = Egyező alkalmazáspéldányok leállítása
 Changes could not be saved = A módosításokat nem sikerült menteni
 Some changes could not be saved. Retry? Choose No to exit without saving. = Néhány módosítást nem sikerült menteni. Újrapróbálja? A Nem választással mentés nélkül léphet ki.
 Temperature = Hőmérséklet
+Graphics card = Videokártya
+More sensors = További érzékelők
+Approximate = Hozzávetőleges
 Windows thermal zone = Windows hőzóna

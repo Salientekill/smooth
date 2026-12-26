@@ -56,6 +56,8 @@ pub enum Quick {
     Bluetooth,
     Sound,
     Power,
+    /// The temperature of everything that tells it.
+    Heat,
 }
 
 #[derive(Clone, Debug, PartialEq)]

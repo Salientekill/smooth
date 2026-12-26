@@ -561,4 +561,7 @@ End matching app instances = Eşleşen uygulama örneklerini sonlandır
 Changes could not be saved = Değişiklikler kaydedilemedi
 Some changes could not be saved. Retry? Choose No to exit without saving. = Bazı değişiklikler kaydedilemedi. Yeniden denensin mi? Kaydetmeden çıkmak için Hayır’ı seçin.
 Temperature = Sıcaklık
+Graphics card = Ekran kartı
+More sensors = Diğer sensörler
+Approximate = Yaklaşık
 Windows thermal zone = Windows termal bölgesi

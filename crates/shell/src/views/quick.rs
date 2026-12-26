@@ -1,10 +1,11 @@
 //! Quick settings: what the status island grows into.
-use super::bar::{battery_glyph, net_glyph, percent, volume_glyph};
+use super::bar::{battery_glyph, heat, net_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::power::Mode;
+use smooth_platform::thermal::{Part, Sensor};
 use std::rc::Rc;
 
 const W: f32 = 384.0;
@@ -58,6 +59,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
             PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
+        Quick::Heat => (PAD * 2.0 + 48.0 + sensors(st).len().max(2) as f32 * 56.0 + 46.0).min(620.0),
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
@@ -88,7 +90,36 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
         }
         Quick::Power => power(ui, a),
+        Quick::Heat => {
+            let mut a = a;
+            head(ui, &mut a, tr("Temperature"), None);
+            ui.button(a.cut_bottom(36.0), None, tr("Settings"), Kind::Normal, Act::Open(What::Settings(Page::Bar)));
+            a.cut_bottom(10.0);
+            match &ui.st.stats.sensors {
+                Some(v) if v.is_empty() => ui.empty(a, g::INFO, tr("Not available"), ""),
+                // Not read yet.
+                None => {}
+                Some(v) => ui.out.body = Some((a, v.len() as f32 * 56.0)),
+            }
+        }
     }
+}
+
+fn sensors(st: &State) -> &[Sensor] {
+    st.stats.sensors.as_deref().unwrap_or_default()
+}
+/// What a sensor is called, and what there is to say about it.
+fn sensor_text(st: &State, s: &Sensor) -> (String, String) {
+    let (kind, more) = match s.part {
+        Part::Cpu => (tr("Processor"), String::new()),
+        Part::Graphics => (tr("Graphics card"), String::new()),
+        Part::Drive if s.others.is_empty() => (tr("Disk"), String::new()),
+        Part::Drive => (tr("Disk"), format!("{}: {}", tr("More sensors"), s.others.iter().map(|c| heat(st, *c)).collect::<Vec<_>>().join(", "))),
+        Part::Zone => (tr("Windows thermal zone"), tr("Approximate").to_string()),
+    };
+    // The model says more than the kind, but `TZ01` does not.
+    let (title, first) = if s.name.is_empty() || s.part == Part::Zone { (kind, s.name.as_str()) } else { (s.name.as_str(), kind) };
+    (title.to_string(), [first, &more].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · "))
 }
 
 fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
@@ -407,6 +438,38 @@ pub fn body(ui: &mut Ui, q: Quick) {
                     f.cut_right(8.0);
                     ui.field(f, Field::WifiPassword, tr("Password"), Some(g::KEY), 13.0);
                 }
+            }
+        }
+        Quick::Heat => {
+            for s in sensors(st) {
+                let r = a.cut_top(56.0).inset(0.0, 3.0);
+                ui.p.fill(r, 13.0, c.card);
+                let col = if s.celsius >= s.limits.1 {
+                    c.bad
+                } else if s.celsius >= s.limits.0 {
+                    c.warn
+                } else {
+                    c.text
+                };
+                let (whole, mut r) = (r, r.inset(14.0, 0.0));
+                let glyph = match s.part {
+                    Part::Cpu => g::CPU,
+                    Part::Graphics => g::SCREEN,
+                    Part::Drive => g::DISK,
+                    Part::Zone => g::INFO,
+                };
+                ui.p.icon(glyph, r.cut_left(20.0), 16.0, c.dim);
+                r.cut_left(12.0);
+                ui.right(&format!("{}{}", if s.part == Part::Zone { "~" } else { "" }, heat(st, s.celsius)), r.cut_right(64.0), 15.0, 600, col);
+                r.cut_right(8.0);
+                let (title, sub) = sensor_text(st, s);
+                // Nothing happens on a click, but a reader finds it.
+                let spot = ui.spot(whole, &title, 13.0, Act::None);
+                spot.detail = [heat(st, s.celsius), sub.clone()].join(", ");
+                spot.glow = None;
+                let line = if sub.is_empty() { r } else { rect(r.x, r.cy() - 19.0, r.w, 20.0) };
+                ui.text(&title, line, 13.0, 600, c.text);
+                ui.text(&sub, rect(r.x, r.cy() + 1.0, r.w, 16.0), 11.5, 400, c.dim);
             }
         }
         Quick::Bluetooth => {

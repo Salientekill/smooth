@@ -68,6 +68,16 @@ fn plain(name: &str) -> String {
     s.strip_prefix("microsoft ").map(String::from).unwrap_or(s)
 }
 
+/// Whether an app can be this entry by the numbers in both names. `4.3` is `4.3.0`, but neither `4.2` nor `4.30`.
+fn same_version(app: &str, entry: &str) -> bool {
+    let of = |s: &str| -> Vec<String> {
+        let words = s.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')).map(|w| w.trim_start_matches(['v', 'V']));
+        words.filter(|w| w.contains('.') && w.chars().all(|c| c.is_ascii_digit() || c == '.')).map(|w| format!("{w}.")).collect()
+    };
+    let (a, b) = (of(app), of(entry));
+    a.is_empty() || b.is_empty() || a.iter().any(|a| b.iter().any(|b| a.starts_with(b.as_str()) || b.starts_with(a.as_str())))
+}
+
 /// All entries, prepared for being asked about many apps.
 pub struct Entries(Vec<Known>);
 struct Known {
@@ -95,9 +105,11 @@ impl Entries {
     }
     /// The entry that belongs to an app. `file` is its program, or nothing if it only borrows somebody else's.
     pub fn find(&self, name: &str, file: &str) -> Option<&Entry> {
-        let (file, name) = (path(file), plain(name));
+        let (file, app, name) = (path(file), name, plain(name));
         let score = |k: &Known| {
-            let mut s = (!name.is_empty() && k.name == name) as usize * 1000;
+            // One that says where it lives is not a program of the same name somewhere else.
+            let elsewhere = !file.is_empty() && !k.place.is_empty() && !shared(&k.place) && !inside(&file, &k.place) && k.icon != file;
+            let mut s = (!name.is_empty() && k.name == name && !elsewhere && same_version(app, &k.entry.name)) as usize * 1000;
             if file.is_empty() {
                 return s;
             }
@@ -125,7 +137,7 @@ impl Entries {
 }
 /// What to ask about: the app, or what goes with it if that is known by another name.
 pub fn title(app: &str, e: &Entry) -> String {
-    if plain(app) == plain(&e.name) { app } else { e.name.trim() }.to_string()
+    if plain(app) == plain(&e.name) && same_version(app, &e.name) { app } else { e.name.trim() }.to_string()
 }
 
 /// A command line as a program and the rest. `exists` settles where an unquoted path with spaces ends.
@@ -197,6 +209,18 @@ mod tests {
         // A part of a name is not the name, and a longer folder is another one.
         assert_eq!(found(&l, "Edit", r"D:\Stuff\Editor2\e.exe"), None);
     }
+    /// Two versions side by side: a portable copy next to an installed one.
+    #[test]
+    fn another_version_is_another_program() {
+        let l = [e("Blender 4.3.0", r"C:\Program Files\Blender 4.3", "", "MsiExec /X{1}")];
+        assert_eq!(found(&l, "Blender 4.2", r"D:\Tools\blender-4.2\blender.exe"), None);
+        assert_eq!(found(&l, "Blender", r"D:\Tools\blender\blender.exe"), None, "it says where it lives, and that is elsewhere");
+        assert_eq!(found(&l, "Blender 4.3", r"C:\Program Files\Blender 4.3\blender.exe"), Some("Blender 4.3.0"));
+        // Without a folder the number is all there is to tell them apart.
+        let l = [e("Blender 4.3.0", "", "", "MsiExec /X{1}")];
+        assert_eq!(found(&l, "Blender 4.2", r"D:\Tools\blender.exe"), None);
+        assert_eq!(found(&l, "Blender 4.3", r"D:\Tools\blender.exe"), Some("Blender 4.3.0"));
+    }
     #[test]
     fn a_web_app_is_not_its_browser() {
         let l = [
@@ -231,5 +255,8 @@ mod tests {
     fn the_question_names_what_goes() {
         assert_eq!(title("Dock", &e("Dock version 3.1", "", "", "")), "Dock");
         assert_eq!(title("7-Zip Help", &e("7-Zip 24.08", "", "", "")), "7-Zip 24.08");
+        assert_eq!(title("Blender 4.2", &e("Blender 4.3.0", "", "", "")), "Blender 4.3.0");
+        assert_eq!(title("Blender 4.3", &e("Blender 4.30", "", "", "")), "Blender 4.30");
+        assert_eq!(title("Blender 4.3", &e("Blender 4.3.0", "", "", "")), "Blender 4.3");
     }
 }

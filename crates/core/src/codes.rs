@@ -76,11 +76,15 @@ fn said_to_be(before: &str, after: &str) -> bool {
         return false;
     }
     let before = before.trim_end().to_lowercase();
-    [":", "：", " is", " to", "是", "为", "為", "は"].iter().any(|s| before.strip_suffix(s).is_some_and(|b| NAMES.iter().any(|n| b.trim_end().ends_with(n))))
+    [":", "：", " is", " to", " é", " es", " è", " est", " ist", " je", " jest", "是", "为", "為", "は"]
+        .iter()
+        .any(|s| before.strip_suffix(s).is_some_and(|b| NAMES.iter().any(|n| b.trim_end().ends_with(n))))
 }
 
 pub fn find(text: &str) -> Option<String> {
-    let low = text.to_lowercase();
+    // Codes of another kind. The places of everything else must stay.
+    const OTHERS: [&str; 6] = ["code review", "visual studio code", "vs code", "exit code", "error code", "source code"];
+    let low = OTHERS.iter().fold(text.to_lowercase(), |t, o| t.replace(o, &" ".repeat(o.len())));
     if !HINTS.iter().any(|h| low.contains(h)) {
         return None;
     }
@@ -132,7 +136,8 @@ pub fn find(text: &str) -> Option<String> {
     let part = |r: &[char]| r.iter().collect::<String>();
     let year = |at: usize, t: &str| like_a_year(t) && !said_to_be(&part(&bytes[..at]), &part(&bytes[at + 4..]));
     cands.extend(toks.iter().filter(|t| !t.2 && plausible(&t.1) && !year(t.0, &t.1)).map(|t| (t.0, t.1.clone())));
-    cands.into_iter().min_by_key(|(at, c)| (c.len() != 6, (*at as i64 - hint_at as i64).abs())).map(|c| c.1)
+    let said = |at: usize, c: &str| said_to_be(&part(&bytes[..at]), &part(&bytes[at + c.len()..]));
+    cands.into_iter().min_by_key(|(at, c)| (!said(*at, c), c.len() != 6, (*at as i64 - hint_at as i64).abs())).map(|c| c.1)
 }
 
 #[cfg(test)]
@@ -168,6 +173,21 @@ mod tests {
             "Ticket 771204: your code is 482913",
         ] {
             assert_eq!(find(t).as_deref(), Some("482913"), "{t}");
+        }
+    }
+    #[test]
+    fn what_is_said_to_be_the_code_comes_first() {
+        for (t, code) in [
+            ("Your code is 4821. Order 771204", "4821"),
+            ("Seu código é 4821. Compra de R$ 150000", "4821"),
+            ("Your code is 48213957, ref 100200", "48213957"),
+            ("Order 771204. Tu código es 4821", "4821"),
+            ("VS Code: your login code is 482913", "482913"),
+        ] {
+            assert_eq!(find(t).as_deref(), Some(code), "{t}");
+        }
+        for t in ["Code review requested on pull 48213", "Visual Studio Code\nBuild 48213 finished", "Exit code 48213"] {
+            assert_eq!(find(t), None, "{t}");
         }
     }
     #[test]

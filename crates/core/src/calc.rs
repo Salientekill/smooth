@@ -5,7 +5,9 @@
 pub fn eval(src: &str, comma: bool) -> Option<f64> {
     let s = src.trim().trim_end_matches('=');
     let s = if comma { ungroup(s, '.', ',') } else { ungroup(s, ',', '.') };
-    let s = s.replace(',', ".").replace('×', "*").replace('÷', "/").replace(" of ", "*").replace(" z ", "*");
+    let s = s.replace(',', ".").replace('×', "*").replace('÷', "/");
+    // "15% of 80", as the languages say it.
+    let s = [" of ", " z ", " de ", " von ", " di "].iter().fold(s, |s, of| s.replace(of, "*"));
     if !s.chars().any(|c| c.is_ascii_digit()) && !s.contains("pi") {
         return None;
     }
@@ -51,7 +53,16 @@ fn spaced(s: &str) -> bool {
     })
 }
 
-pub fn show(v: f64) -> String {
+/// `comma`: as in `eval`, so that a result can be used in the next calculation.
+pub fn show(v: f64, comma: bool) -> String {
+    let s = digits(v);
+    if comma {
+        s.replace('.', ",")
+    } else {
+        s
+    }
+}
+fn digits(v: f64) -> String {
     if v == v.trunc() && v.abs() < 1e15 {
         return format!("{}", v as i64);
     }
@@ -206,7 +217,7 @@ mod tests {
     use super::*;
     #[test]
     fn works() {
-        let ok = |s: &str, v: &str| assert_eq!(eval(s, false).map(show).as_deref(), Some(v), "{s}");
+        let ok = |s: &str, v: &str| assert_eq!(eval(s, false).map(|v| show(v, false)).as_deref(), Some(v), "{s}");
         ok("2*(3+4)", "14");
         ok("2+3*4-1", "13");
         ok("-2^2", "-4");
@@ -247,6 +258,18 @@ mod tests {
         }
     }
     #[test]
+    fn a_part_of_something_in_other_languages() {
+        for s in ["15% de 80", "15% von 80", "15% di 80", "15% z 80"] {
+            assert_eq!(eval(s, true), Some(12.0), "{s}");
+        }
+    }
+    /// What is shown can be typed again and means the same.
+    #[test]
+    fn a_result_is_written_like_the_question() {
+        assert_eq!((show(1234.5, false).as_str(), show(1.234, true).as_str()), ("1234.5", "1,234"));
+        assert_eq!(eval(&format!("{}*1", show(1.234, true)), true), Some(1.234));
+    }
+    #[test]
     fn commas() {
         for (s, point, comma) in [
             ("5,000+500", "5500", "505"),
@@ -265,8 +288,8 @@ mod tests {
             ("1.00.000+1", "", ""),
             (",500*2", "1", "1"),
         ] {
-            assert_eq!(eval(s, false).map(show).unwrap_or_default(), point, "{s}");
-            assert_eq!(eval(s, true).map(show).unwrap_or_default(), comma, "{s} where decimals have a comma");
+            assert_eq!(eval(s, false).map(|v| show(v, false)).unwrap_or_default(), point, "{s}");
+            assert_eq!(eval(s, true).map(|v| show(v, false)).unwrap_or_default(), comma, "{s} where decimals have a comma");
         }
     }
 }

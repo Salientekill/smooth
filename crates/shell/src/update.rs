@@ -68,13 +68,17 @@ pub fn look(link: &Link) {
     });
 }
 
-/// Fetch it and put it in place. When that has worked, this program only has to end.
-pub fn fetch(link: &Link, r: Release, trial: bool) {
+pub fn fetch(link: &Link, r: Release) {
     let link = link.clone();
     thread("update", move || {
-        let done = bytes(&link, &r).and_then(|b| replace(&exe(), &b, &r, trial));
-        link.send(Msg::Updated(done));
+        let m = bytes(&link, &r).map_or_else(|e| Msg::Updated(Err(e)), Msg::Arrived);
+        link.send(m);
     });
+}
+/// Put it in place. When that has worked, this program only has to end, and within 20 seconds.
+pub fn place(link: &Link, b: Vec<u8>, r: Release, trial: bool) {
+    let link = link.clone();
+    thread("update", move || link.send(Msg::Updated(replace(&exe(), &b, &r, trial))));
 }
 fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
     let mut told = 0;
@@ -85,7 +89,7 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
             link.send(Msg::Fetched(p as f32 / 100.0));
         }
     };
-    let b = match web::fetch(&r.url, LARGEST as usize, part) {
+    let b = match web::fetch(&r.url, LARGEST as usize, Duration::from_secs(30 * 60), part) {
         Err(e) if web::missing(&e) => {
             let path = r.api.strip_prefix("https://api.github.com/").unwrap_or(&r.api);
             gh(&["-H", "Accept: application/octet-stream", path]).ok_or(e.message())?
@@ -157,6 +161,20 @@ fn wait(p: &mut Child, time: Duration) -> Option<bool> {
     }
 }
 
+/// Whether a new version works. `ended` waits a while for it to end, `ready` asks whether it has started completely. One that
+/// is still running may only be showing an error, or need longer on a slow computer.
+fn came_up(mut ended: impl FnMut() -> Option<bool>, mut ready: impl FnMut() -> bool) -> bool {
+    for _ in 0..2 {
+        match ended() {
+            // Somebody may have closed it already.
+            Some(ok) => return ok,
+            None if ready() => return true,
+            None => {}
+        }
+    }
+    false
+}
+
 /// The old program, started under its new name: wait for the running copy to end, start the new one,
 /// and take its place again if it ends badly or never gets anywhere.
 pub fn hand_over(pid: u32, version: &str, args: &[String]) {
@@ -174,14 +192,12 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
         return;
     }
     let start = || Command::new(&exe).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
-    let ok = start().is_ok_and(|mut p| match wait(&mut p, Duration::from_secs(20)) {
-        // Somebody may have closed it already.
-        Some(ok) => ok,
-        None if win::there() => true,
-        None => {
+    let ok = start().is_ok_and(|mut p| {
+        let ok = came_up(|| wait(&mut p, Duration::from_secs(20)), win::there);
+        if !ok {
             let _ = p.kill();
-            false
         }
+        ok
     });
     if ok {
         return;
@@ -221,6 +237,22 @@ mod tests {
         make_room(&old, Duration::from_secs(20));
         assert!(!old.exists());
         t.join().unwrap();
+    }
+    /// It runs, but only to show why it cannot start.
+    #[test]
+    fn a_program_that_never_gets_ready_has_not_come_up() {
+        let run = |ends: [Option<bool>; 2], ready: [bool; 2]| {
+            let (mut ends, mut ready) = (ends.into_iter(), ready.into_iter());
+            came_up(|| ends.next().unwrap(), || ready.next().unwrap())
+        };
+        assert!(run([None, None], [true, true]));
+        assert!(!run([None, None], [false, false]));
+        // A slow computer gets a second chance.
+        assert!(run([None, None], [false, true]));
+        // It has ended by itself, well or not.
+        assert!(run([Some(true), None], [false, false]));
+        assert!(!run([Some(false), None], [true, true]));
+        assert!(!run([None, Some(false)], [false, true]));
     }
     /// Something that is not the program must leave the running one alone.
     #[test]

@@ -35,7 +35,11 @@ impl App {
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
-            self.close_menu();
+            match a {
+                Act::None | Act::Pin(_) | Act::Unpin(_) | Act::StartPin(..) | Act::HideApp(_) | Act::ResetIcon(_) => self.dismiss_menu(),
+                // Whatever comes next takes the keyboard itself.
+                _ => self.close_menu(),
+            }
         }
         match a {
             Act::None | Act::Slide(_) => {}
@@ -418,7 +422,7 @@ impl App {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
                     self.st.update.stage = Stage::Fetching(0.0);
                     self.dirty |= topic::UPDATE;
-                    crate::update::fetch(&self.link, r, self.run.trial);
+                    crate::update::fetch(&self.link, r);
                 }
             }
             Act::ColorPicker => {

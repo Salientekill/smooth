@@ -55,6 +55,11 @@ const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 76.0;
 
+/// Ctrl is a command only on its own: with Alt it is how Windows reports AltGr, which types a letter.
+fn command(ctrl: bool, alt: bool) -> bool {
+    ctrl && !alt
+}
+
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
         self.screens.iter().position(|s| s.input == win)
@@ -345,8 +350,8 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window) {
-            // Any other button means "never mind".
+        if !matches!(self.grab, Grab::None) {
+            // Any other button means "never mind". What was being dragged must not stay where it is.
             win::capture(None);
             return self.let_go();
         }
@@ -356,7 +361,7 @@ impl App {
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
         if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
-            self.close_menu();
+            self.dismiss_menu();
             // The menu was in the way of whatever is under it: this click only closed it.
             return;
         }
@@ -732,7 +737,7 @@ impl App {
                 }
             }
             VK_V if ctrl => {
-                if let Some(clipboard::Clip::Text(s)) = clipboard::read(host) {
+                if let Some(s) = clipboard::read_text(host) {
                     t.insert(&s);
                 }
             }
@@ -773,7 +778,7 @@ impl App {
         }
     }
     pub fn typed(&mut self, c: char) {
-        if self.key_used || c.is_control() || win::held(VK_CONTROL) && !win::held(VK_MENU) {
+        if self.key_used || c.is_control() || command(win::held(VK_CONTROL), win::held(VK_MENU)) {
             return;
         }
         if self.shown.menu.is_some() {
@@ -811,14 +816,14 @@ impl App {
         if self.composing() {
             return;
         }
-        let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
+        let (ctrl, shift) = (command(win::held(VK_CONTROL), win::held(VK_MENU)), win::held(VK_SHIFT));
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
         }
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
-            VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if menu => return self.dismiss_menu(),
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
@@ -962,17 +967,22 @@ impl App {
         }
         if let Some((w, slot, _)) = self.focus.filter(|o| f.is_none_or(|n| (n.0, n.1) != (o.0, o.1))) {
             if let Some(n) = self.index(w) {
-                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.focus(cx, &s.what.clone(), None));
+                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.focus(cx, &s.what.clone(), None, false));
             }
         }
+        let moved = self.focus != f;
         self.focus = f;
+        let was = std::mem::take(&mut self.focus_name);
         if let Some((w, slot, p)) = f {
             if let Some(n) = self.index(w) {
-                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.focus(cx, &s.what.clone(), Some(p)));
+                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.focus(cx, &s.what.clone(), Some(p), moved));
                 self.focus_name = self.screens[n].spot(slot, p).map(|s| s.0.label.clone()).unwrap_or_default();
             }
         }
-        crate::uia::focused(self);
+        // This also runs after every repaint. A reader would say the same thing again and again.
+        if moved || was != self.focus_name {
+            crate::uia::focused(self);
+        }
     }
     fn press_focus(&mut self, menu: bool) {
         let Some((w, slot, p)) = self.focus else { return };
@@ -1346,6 +1356,11 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn alt_gr_types_a_letter() {
+        assert!(command(true, false));
+        assert!(!command(true, true) && !command(false, false));
+    }
     #[test]
     fn win_b_skips_controls_and_hidden_icons() {
         let controls = [(Place::Chrome(0), &Act::Wifi(true))];

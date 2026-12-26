@@ -57,6 +57,12 @@ pub struct Net {
     pub failed: Option<String>,
     pub devices: Vec<Bluetooth>,
 }
+impl Net {
+    /// Whether joining needs a password. The one Windows keeps may be an old one.
+    pub fn asks(&self, w: &Wifi) -> bool {
+        w.secure && (!w.known || self.failed.as_deref() == Some(&w.id()))
+    }
+}
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Refresh,
@@ -460,6 +466,17 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_password_that_no_longer_works_is_asked_for() {
+        let mut w = Wifi::from_ssid("home");
+        (w.secure, w.known) = (true, true);
+        let mut net = Net::default();
+        assert!(!net.asks(&w));
+        net.failed = Some(w.id());
+        assert!(net.asks(&w));
+        w.secure = false;
+        assert!(!net.asks(&w));
+    }
     #[test]
     fn read_again_only_when_our_adapter_finishes_scanning() {
         let (tx, rx) = channel();

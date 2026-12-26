@@ -14,6 +14,7 @@
 @add_days = lunes, lun | martes, mar | miércoles, miercoles, mié | jueves, jue | viernes, vie | sábado, sabado, sáb | domingo, dom
 @add_short = lun, mar, mié, jue, vie, sáb, dom
 @add_months = ene | feb | mar | abr | | jun | jul | ago | sep, sept | oct | nov | dic
+@add_date_joiners = día, dia, el día, el dia
 @add_of = de, del
 @add_joiners = a las, a la, las, el, para, este
 @add_at = a las, a la, las

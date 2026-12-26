@@ -519,6 +519,23 @@ impl Config {
         }
         Config::parse(&t)
     }
+    /// The settings of a file that could only be read later, with what was changed in the meantime.
+    pub fn over(&self, text: &str) -> Config {
+        let table = |c: &Config| toml::Table::try_from(c).unwrap_or_default();
+        let (now, usual, mut all) = (table(self), table(&Config::default()), table(&Config::parse(text)));
+        for (name, section) in &now {
+            for (key, value) in section.as_table().into_iter().flatten() {
+                if usual.get(name).and_then(|s| s.get(key)) != Some(value) {
+                    if let Some(s) = all.get_mut(name).and_then(toml::Value::as_table_mut) {
+                        s.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        let mut c: Config = toml::Value::Table(all).try_into().unwrap_or_else(|_| Config::parse(text));
+        c.repair();
+        c
+    }
     /// What the settings file says.
     pub fn text(&self) -> std::io::Result<String> {
         toml::to_string_pretty(self).map_err(std::io::Error::other)
@@ -532,6 +549,17 @@ impl Config {
 mod tests {
     use super::*;
 
+    #[test]
+    fn changes_go_on_top_of_a_file_found_late() {
+        let mut file = Config::default();
+        (file.general.name, file.general.welcomed, file.home.focus_minutes) = ("Ana".into(), true, 50);
+        // Meanwhile the program ran with what it does without a file, and one thing was changed.
+        let mut now = Config::default();
+        now.home.focus_minutes = 40;
+        let both = now.over(&file.text().unwrap());
+        assert_eq!((both.general.name.as_str(), both.general.welcomed, both.home.focus_minutes), ("Ana", true, 40));
+        assert_eq!(Config::default().over(&file.text().unwrap()), file);
+    }
     #[test]
     fn greeting_name_and_visibility_survive_old_and_new_settings() {
         let mut c = Config::parse("[general]\nname = \"  Ana Silva  \"\n");

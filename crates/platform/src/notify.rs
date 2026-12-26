@@ -119,6 +119,11 @@ fn still_gone(gone: &mut HashSet<u32>, present: &[u32]) {
     gone.retain(|id| present.contains(id));
 }
 
+/// What the user can see. `looked` is empty while the words of a new one are still missing.
+fn shown(looked: &[u32], last: &[Note]) -> HashSet<u32> {
+    looked.iter().copied().chain(last.iter().map(|n| n.id)).collect()
+}
+
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     crate::util::thread("notifications", move || {
@@ -149,9 +154,9 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 }
                 Ok(Cmd::Clear) => {
                     // Only clear what was shown when the user clicked.
-                    for id in &looked {
-                        let _ = l.RemoveNotification(*id);
-                        gone.insert(*id);
+                    for id in shown(&looked, &last) {
+                        let _ = l.RemoveNotification(id);
+                        gone.insert(id);
                     }
                     forced = true;
                     looks.again();
@@ -217,6 +222,12 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn clearing_works_while_a_new_one_is_on_its_way() {
+        let note = Note { id: 7, app: String::new(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, link: None };
+        assert_eq!(shown(&[], std::slice::from_ref(&note)), HashSet::from([7]));
+        assert_eq!(shown(&[7, 8], &[note]), HashSet::from([7, 8]));
+    }
     #[test]
     fn cleared_notifications_stay_gone_until_windows_drops_them() {
         let mut gone = HashSet::new();

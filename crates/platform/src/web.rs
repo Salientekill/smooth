@@ -1,7 +1,8 @@
 //! Fetching documents, and new versions of the program.
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 use windows::core::*;
-use windows::Win32::Foundation::{ERROR_FILE_TOO_LARGE, E_INVALIDARG};
+use windows::Win32::Foundation::{ERROR_FILE_TOO_LARGE, ERROR_TIMEOUT, E_INVALIDARG};
 use windows::Win32::Networking::WinHttp::*;
 
 struct Handle(*mut c_void);
@@ -25,11 +26,11 @@ impl Drop for Handle {
 const LIMIT: usize = 8 << 20;
 
 pub fn get(url: &str) -> Result<String> {
-    get_up_to(url, LIMIT)
+    get_up_to(url, LIMIT, Duration::from_secs(30))
 }
 /// The same for what may be longer.
-pub fn get_up_to(url: &str, limit: usize) -> Result<String> {
-    fetch(url, limit, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
+pub fn get_up_to(url: &str, limit: usize, time: Duration) -> Result<String> {
+    fetch(url, limit, time, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 /// The server has answered that there is no such thing.
 pub fn missing(e: &Error) -> bool {
@@ -40,7 +41,8 @@ fn status(code: u32) -> HRESULT {
 }
 
 /// What is longer than `limit` bytes is an error: a part of it could be taken for the whole. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+/// `time` is for all of it: a server can send a byte now and then and never come to an end.
+pub fn fetch(url: &str, limit: usize, time: Duration, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         // A length of 0 tells WinHTTP to look for a terminating NUL, which wide does not have.
@@ -70,6 +72,7 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
         if code != 200 {
             return Err(Error::new(status(code), format!("HTTP {code}")));
         }
+        let since = Instant::now();
         let mut out = vec![];
         let mut b = [0u8; 16384];
         loop {
@@ -83,6 +86,9 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
             }
             out.extend_from_slice(&b[..n as usize]);
             so_far(out.len());
+            if since.elapsed() > time {
+                return Err(ERROR_TIMEOUT.into());
+            }
         }
         Ok(out)
     }
@@ -124,7 +130,7 @@ mod tests {
     }
     #[test]
     fn only_https_is_fetched() {
-        assert!(fetch("http://example.com/a", 10, |_| {}).is_err());
-        assert!(fetch("", 10, |_| {}).is_err());
+        assert!(fetch("http://example.com/a", 10, Duration::ZERO, |_| {}).is_err());
+        assert!(fetch("", 10, Duration::ZERO, |_| {}).is_err());
     }
 }

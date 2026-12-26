@@ -161,14 +161,14 @@ pub fn looks_secret(text: &str) -> bool {
         secret_line(line)
             || line.split_whitespace().any(|word| {
                 let word = word.trim_matches(['"', '\'', '`', ',', ';', '(', ')', '[', ']', '{', '}']);
-                is_secret_token(word)
+                is_secret_token(word) || has_login(word)
             })
     })
 }
 
 fn secret_line(text: &str) -> bool {
     let t = text.trim();
-    if t.len() < 16 || t.len() > 16_384 {
+    if t.len() > 16_384 {
         return false;
     }
     if t.contains("-----BEGIN ") && t.contains("PRIVATE KEY-----") {
@@ -177,26 +177,56 @@ fn secret_line(text: &str) -> bool {
     if let Some(tok) = strip_bearer(t) {
         return is_token_chars(tok) && tok.len() >= 20;
     }
+    if has_bearer(t) {
+        return true;
+    }
     if is_secret_token(t) {
         return true;
     }
-    // Single-line `API_KEY=...`, `export SECRET=...`, `password: ...` assignments.
-    if !t.contains('\n') && !t.contains('\r') {
-        let line = t.strip_prefix("export ").unwrap_or(t).trim();
-        if let Some((k, v)) = line.split_once('=').or_else(|| line.split_once(':')) {
-            let key = k.trim().trim_matches(['"', '\'', '`']).to_ascii_uppercase();
-            let raw = v.trim().trim_end_matches(',').trim();
-            let quoted = raw.len() >= 2 && ((raw.starts_with('"') && raw.ends_with('"')) || (raw.starts_with('\'') && raw.ends_with('\'')));
-            let val = raw.trim_matches(['"', '\'', '`']);
-            let key_ok = !key.is_empty()
-                && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-                && ["SECRET", "API_KEY", "APIKEY", "ACCESS_TOKEN", "AUTH_TOKEN", "PRIVATE_KEY", "PASSWORD", "PASSWD", "CLIENT_SECRET", "REFRESH_TOKEN"].iter().any(|p| key.contains(p));
-            if key_ok && val.len() >= 8 && (quoted || !val.contains(char::is_whitespace)) && !is_placeholder(val) {
-                return true;
-            }
+    // JSON on one line: every part of it can be an assignment.
+    is_assignment(t, false) || t.contains('{') && t.split(['{', '}', ',']).any(|part| is_assignment(part, true))
+}
+
+/// `API_KEY=...`, `export SECRET=...`, `password: ...`, `$env:TOKEN="..."`. In `code` only a text in quotes is a value, anything
+/// else is a name.
+fn is_assignment(text: &str, mut code: bool) -> bool {
+    const KEYS: [&str; 13] = ["SECRET", "API_KEY", "APIKEY", "ACCESS_TOKEN", "AUTH_TOKEN", "PRIVATE_KEY", "PASSWORD", "PASSWD", "REFRESH_TOKEN", "SENHA", "CONTRASEÑA", "PASSWORT", "HASŁO"];
+    let mut line = text.trim();
+    for before in ["export ", "set "] {
+        line = line.strip_prefix(before).unwrap_or(line).trim_start();
+    }
+    for before in ["const ", "let ", "var ", "$env:", "$"] {
+        if let Some(rest) = line.strip_prefix(before) {
+            (line, code) = (rest.trim_start(), true);
         }
     }
-    false
+    // Whichever comes first: a value in base64 ends in `=`.
+    let Some((k, v)) = line.split_once(['=', ':']) else { return false };
+    let key = k.trim().trim_matches(['"', '\'', '`']).to_uppercase();
+    let raw = v.trim().trim_end_matches([',', ';']).trim();
+    let quoted = raw.len() >= 2 && ['"', '\''].iter().any(|q| raw.starts_with(*q) && raw.ends_with(*q));
+    let val = raw.trim_matches(['"', '\'', '`']);
+    let key_ok = !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) && KEYS.iter().any(|p| key.contains(p));
+    key_ok && val.len() >= 8 && (quoted || !code && !val.contains(char::is_whitespace) && !is_call(val)) && !is_placeholder(val)
+}
+/// `getPassword()`, `config.get("password")`
+fn is_call(v: &str) -> bool {
+    v.ends_with(')') && v.split_once('(').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':')))
+}
+/// `postgres://user:password@host`
+fn has_login(word: &str) -> bool {
+    let Some((_, rest)) = word.split_once("://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let password = host.rsplit_once('@').and_then(|(login, _)| login.split_once(':')).map(|l| l.1);
+    password.is_some_and(|p| !p.is_empty() && !is_placeholder(p))
+}
+/// A header in the middle of a command. The word alone may be about somebody who carries something.
+fn has_bearer(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.match_indices("bearer ").any(|(i, b)| {
+        let tok = text[i + b.len()..].split_whitespace().next().unwrap_or("").trim_matches(['"', '\'', '`', ',', ';', ')']);
+        tok.len() >= 20 && is_token_chars(tok) && tok.bytes().any(|b| b.is_ascii_digit())
+    })
 }
 
 fn strip_bearer(s: &str) -> Option<&str> {
@@ -226,6 +256,9 @@ fn is_secret_token(s: &str) -> bool {
         return true;
     }
     if ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"].iter().any(|p| s.starts_with(p)) && s.len() >= 36 {
+        return true;
+    }
+    if s.starts_with("glpat-") && s.len() >= 26 {
         return true;
     }
     if s.starts_with("github_pat_") && s.len() >= 40 {
@@ -335,6 +368,21 @@ impl Stash {
                 _ => return images(&gone),
             }
         }
+    }
+    /// Takes in a list that could only be read later. It is older, so it goes below, and only its items get other numbers.
+    /// Returns image files that fell out.
+    pub fn absorb(&mut self, old: Stash) -> Vec<String> {
+        for mut item in old.items.into_iter().filter(|i| !i.passing()) {
+            match self.items.iter_mut().find(|x| x.kind == item.kind) {
+                Some(same) => same.pinned |= item.pinned,
+                None => {
+                    self.next += 1;
+                    item.id = self.next;
+                    self.items.push(item);
+                }
+            }
+        }
+        [self.trim(true), self.trim(false)].concat()
     }
     pub fn get(&self, id: u64) -> Option<&StashItem> {
         self.items.iter().find(|i| i.id == id)
@@ -524,6 +572,65 @@ mod tests {
         let s: Stash = serde_json::from_str(r#"{"items":[{"id":7,"at":5,"pinned":true,"kind":{"Image":"x.png"}}],"next":7}"#).unwrap();
         assert_eq!((s.items[0].picture, s.items[0].pinned), (None, true));
         assert!(!serde_json::to_string(&s).unwrap().contains("picture"));
+    }
+    #[test]
+    fn spots_secrets_however_they_are_written() {
+        let missed: Vec<&str> = [
+            "password: c2VjcmV0cGFzc3dvcmQ=",
+            "client_secret: YWJjZGVmZ2hpamtsbW5vcA==",
+            r#"{"password": "hunter2hunter2"}"#,
+            r#"{"user":"ana","auth":{"api_key":"abcd1234efgh5678"}}"#,
+            r#"curl -H "Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456" https://example.com"#,
+            r#"$env:API_KEY="abcd1234efgh5678""#,
+            "set API_KEY=abcd1234efgh5678",
+            r#"const API_KEY = "abcd1234efgh5678";"#,
+            "glpat-abcdefghij1234567890",
+            "postgres://user:pass1234@host/db",
+            "DATABASE_URL=postgres://user:pass1234@host/db",
+            "senha: minhasenha123",
+            "senha: 12345678",
+        ]
+        .into_iter()
+        .filter(|s| !looks_secret(s))
+        .collect();
+        assert_eq!(missed, Vec::<&str>::new());
+    }
+    #[test]
+    fn code_and_addresses_are_no_secrets() {
+        let taken: Vec<&str> = [
+            "password = getPassword();",
+            "const password = process.env.PASSWORD;",
+            "const { password, email } = request.body;",
+            "type Login = { password: PasswordField };",
+            "API_KEY=${SMOOTH_API_KEY}",
+            "https://example.com:8080/a?b=c@d",
+            "ssh://git@github.com:22/a/b",
+            "https://user:<password>@example.com",
+            "The bearer of this internationalization award",
+        ]
+        .into_iter()
+        .filter(|s| looks_secret(s))
+        .collect();
+        assert_eq!(taken, Vec::<&str>::new());
+    }
+    #[test]
+    fn a_list_found_again_goes_below_the_new_one() {
+        let text = |s: &str| StashKind::Text(s.into());
+        let (mut old, mut new) = (Stash::default(), Stash::default());
+        for (n, s) in ["first", "both", "last"].into_iter().enumerate() {
+            old.push(text(s), n as i64, None);
+        }
+        old.items[1].pinned = true;
+        new.push(text("both"), 10, None);
+        new.push(text("new"), 11, None);
+        let ids: Vec<u64> = new.items.iter().map(|i| i.id).collect();
+        assert!(new.absorb(old).is_empty());
+        assert_eq!(new.items.iter().map(|i| i.line()).collect::<Vec<_>>(), ["new", "both", "last", "first"]);
+        assert!(new.items[1].pinned, "what was kept for good still is");
+        assert_eq!(new.items[..2].iter().map(|i| i.id).collect::<Vec<_>>(), ids, "others know them by these");
+        new.push(text("later"), 12, None);
+        let all: std::collections::HashSet<u64> = new.items.iter().map(|i| i.id).collect();
+        assert_eq!(all.len(), 5);
     }
     #[test]
     fn spots_secrets_without_touching_ordinary_text() {

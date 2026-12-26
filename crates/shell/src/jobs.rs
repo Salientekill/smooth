@@ -12,7 +12,8 @@ use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use smooth_platform::util::{data_dir, hwnd, thread, to_local};
 use smooth_platform::Post;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,9 @@ impl Turn {
     pub fn next(&self) -> u64 {
         self.0.fetch_add(1, SeqCst) + 1
     }
+    pub fn now(&self) -> u64 {
+        self.0.load(SeqCst)
+    }
     pub fn counts(&self, turn: u64) -> bool {
         self.0.load(SeqCst) == turn
     }
@@ -36,6 +40,8 @@ pub static WEATHER: Turn = Turn(AtomicU64::new(0));
 pub static TOWNS: Turn = Turn(AtomicU64::new(0));
 pub static CALENDARS: Turn = Turn(AtomicU64::new(0));
 pub static GITHUB: Turn = Turn(AtomicU64::new(0));
+/// The next one is when the settings change; until then every reading counts.
+pub static LIMITS: Turn = Turn(AtomicU64::new(0));
 
 /// Everything that arrives from other threads. A number in front is the turn it belongs to.
 pub enum Msg {
@@ -57,6 +63,8 @@ pub enum Msg {
     Dragged,
     /// It has been let go; `true` when somebody took it.
     Taken(bool),
+    /// A kept picture in the forms other programs understand; `None` when its file is gone.
+    Picture(String, Option<os::clipboard::Clip>),
     /// A file that could not be written.
     NotSaved(PathBuf),
     /// Result of ending the app instances the user confirmed.
@@ -76,10 +84,12 @@ pub enum Msg {
     Towns(u64, Vec<Town>),
     Events(u64, Vec<Event>),
     Github(u64, Vec<(Date, u8, u32)>),
-    Limits(Vec<Plan>, Found),
+    Limits(u64, Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
+    /// The new version, checked but not yet in its place.
+    Arrived(Vec<u8>),
     /// It is in place, or what went wrong.
     Updated(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
@@ -172,7 +182,7 @@ pub fn clips(link: &Link) -> Sender<()> {
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
                 os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
-                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
+                os::clipboard::Clip::Png(b) | os::clipboard::Clip::Both { png: b, .. } => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
             });
             if let Some(c) = c {
                 link.send(Msg::Copied(c));
@@ -180,6 +190,14 @@ pub fn clips(link: &Link) -> Sender<()> {
         }
     });
     tx
+}
+/// Read a kept picture for the clipboard.
+pub fn picture(link: &Link, path: String) {
+    let link = link.clone();
+    thread("picture", move || {
+        let clip = std::fs::read(&path).ok().map(os::clipboard::both);
+        link.send(Msg::Picture(path, clip));
+    });
 }
 /// The longer side of a picture that is looked at closely.
 pub const BIG: u32 = 720;
@@ -365,7 +383,7 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
         let mut all = vec![];
         for u in &urls {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
-            let text = match os::web::get_up_to(u, LARGEST) {
+            let text = match os::web::get_up_to(u, LARGEST, Duration::from_secs(180)) {
                 Ok(t) if ics::whole(&t) => {
                     let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
                     t
@@ -423,8 +441,10 @@ pub fn agents(link: &Link) {
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
-    let (link, cfg) = (link.clone(), cfg.clone());
+    let (link, cfg, turn) = (link.clone(), cfg.clone(), LIMITS.now());
+    let Some(busy) = Busy::start(turn) else { return };
     thread("limits", move || {
+        let _busy = busy;
         let f = claude_file();
         let app = claude_app_file();
         let claude = app.is_some();
@@ -465,21 +485,58 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         });
         // A slow custom source may have kept this worker alive across an account switch.
         if home.as_ref().and_then(|p| age(&p.join("auth.json"))) == codex_since {
-            link.send(Msg::Limits(all, found));
+            link.send(Msg::Limits(turn, all, found));
         }
     });
 }
-/// A page, asked for at most every five minutes.
+/// The turns whose limits are being read. A slow server must not be asked again before it has answered.
+static READING: Mutex<Vec<u64>> = Mutex::new(vec![]);
+struct Busy(u64);
+impl Busy {
+    fn start(turn: u64) -> Option<Busy> {
+        let mut v = READING.lock().unwrap();
+        (!v.contains(&turn)).then(|| {
+            v.push(turn);
+            Busy(turn)
+        })
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        READING.lock().unwrap().retain(|t| *t != self.0);
+    }
+}
+/// A page, asked for at most every five minutes. One that does not answer is asked again after a minute, and until then what
+/// it said before counts.
 fn fetched(url: &str) -> String {
     static KEPT: Mutex<Vec<(String, Instant, String)>> = Mutex::new(vec![]);
-    let mut kept = KEPT.lock().unwrap();
-    if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < 290) {
-        return k.2.clone();
+    let old = KEPT.lock().unwrap().iter().find(|k| k.0 == url).cloned();
+    if let Some((_, _, text)) = old.as_ref().filter(|k| k.1 > Instant::now()) {
+        return text.clone();
     }
-    let text = os::web::get(url).unwrap_or_default();
+    // Nobody else waits for this.
+    let new = os::web::get(url);
+    let secs = if new.is_ok() { 290 } else { 50 };
+    let text = new.unwrap_or_else(|_| old.map(|k| k.2).unwrap_or_default());
+    let mut kept = KEPT.lock().unwrap();
     kept.retain(|k| k.0 != url);
-    kept.push((url.into(), Instant::now(), text.clone()));
+    kept.push((url.into(), Instant::now() + Duration::from_secs(secs), text.clone()));
     text
+}
+/// What was made of a file, until the file changes.
+struct Memo<T>(HashMap<PathBuf, (Stamp, T)>);
+type Stamp = (u64, std::time::SystemTime, i64);
+impl<T: Clone> Memo<T> {
+    fn get(&mut self, path: &Path, stamp: Stamp, make: impl FnOnce() -> T) -> T {
+        match self.0.get(path) {
+            Some((s, v)) if *s == stamp => v.clone(),
+            _ => {
+                let v = make();
+                self.0.insert(path.to_path_buf(), (stamp, v.clone()));
+                v
+            }
+        }
+    }
 }
 type Dated = (std::time::SystemTime, PathBuf);
 /// In the folder of the Claude app: there is one for each edition of it.
@@ -515,15 +572,22 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     let days = newest(&root).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m).into_iter().take(4));
     let mut files: Vec<_> = days.take(6).flat_map(|d| newest(&d)).filter_map(|f| Some((age(&f)?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    // There can be hundreds, and hardly any of them changes from one minute to the next.
+    static KEPT: Mutex<Option<Memo<Option<Plan>>>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    let kept = kept.get_or_insert_with(|| Memo(HashMap::new()));
+    kept.0.retain(|p, _| files.iter().any(|f| f.1 == *p));
     // A stale file modification time must not exclude a more recent event.
-    usage::newest_codex(&files, since, |f| {
-        // The limits are repeated all the time, so the end of the file is enough.
-        let mut f = std::fs::File::open(f).ok()?;
-        let len = f.metadata().ok()?.len();
-        f.seek(SeekFrom::Start(len.saturating_sub(512 << 10))).ok()?;
-        let mut b = vec![];
-        f.read_to_end(&mut b).ok()?;
-        Some(b)
+    usage::newest_codex(&files, since, |path, seen| {
+        let mut f = std::fs::File::open(path).ok()?;
+        let m = f.metadata().ok()?;
+        kept.get(path, (m.len(), m.modified().ok()?, seen), || {
+            // The limits are repeated all the time, so the end of the file is enough.
+            f.seek(SeekFrom::Start(m.len().saturating_sub(512 << 10))).ok()?;
+            let mut b = vec![];
+            f.read_to_end(&mut b).ok()?;
+            usage::codex(&String::from_utf8_lossy(&b), seen)
+        })
     })
 }
 
@@ -553,4 +617,26 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_file_is_read_again_only_when_it_has_changed() {
+        let mut m = Memo(HashMap::new());
+        let (path, t) = (Path::new("a"), std::time::SystemTime::UNIX_EPOCH);
+        assert_eq!(m.get(path, (1, t, 0), || 1), 1);
+        assert_eq!(m.get(path, (1, t, 0), || 2), 1);
+        assert_eq!(m.get(path, (2, t, 0), || 3), 3, "it has grown, whatever its time says");
+        assert_eq!(m.get(path, (2, t, 9), || 4), 4, "somebody else has signed in");
+    }
+    #[test]
+    fn limits_are_read_once_at_a_time() {
+        let first = Busy::start(1_000_001).unwrap();
+        assert!(Busy::start(1_000_001).is_none());
+        assert!(Busy::start(1_000_002).is_some(), "other settings do not wait");
+        drop(first);
+        assert!(Busy::start(1_000_001).is_some());
+    }
 }

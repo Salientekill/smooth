@@ -16,8 +16,8 @@ use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, 
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
-use smooth_core::stash::StashKind;
-use smooth_core::store::{self, KeptTimer};
+use smooth_core::stash::{Stash, StashKind};
+use smooth_core::store::{self, KeptTimer, OwnEvent, ScreenTime, Todo};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
 use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
@@ -108,6 +108,8 @@ const TODOS: &str = "todos.json";
 const OWN: &str = "events.json";
 const STASH: &str = "stash.json";
 const SCREEN: &str = "screen.json";
+/// What the user would miss.
+const FILES: [&str; 5] = [CONFIG, TODOS, OWN, STASH, SCREEN];
 
 /// What must be written to disk.
 #[derive(Default)]
@@ -229,6 +231,8 @@ pub struct App {
     pub switch_all: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
+    /// A picture that goes to the clipboard as soon as it has been read.
+    pub copying: Option<StashKind>,
     pub flight: Option<crate::clips::Flight>,
     pub shots: smooth_core::stash::ShotOffers,
     /// What Windows shows the volume in, and whether the pill does it instead.
@@ -264,6 +268,10 @@ impl App {
         let look = util::system_look();
         win::register()?;
         let host = win::host()?;
+        // A window that stays behind while the error is shown would look like a program that works.
+        App::beside(run, cfg, look, host).inspect(|_| win::ready(host)).inspect_err(|_| win::destroy(host))
+    }
+    fn beside(run: Run, cfg: Config, look: util::SystemLook, host: isize) -> Result<App> {
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
@@ -339,6 +347,7 @@ impl App {
             starting: vec![],
             switch_all: vec![],
             pasting: None,
+            copying: None,
             flight: None,
             shots: Default::default(),
             bubble: Default::default(),
@@ -355,6 +364,9 @@ impl App {
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
             a.after(Tick::Save, 1000);
+        }
+        if FILES.iter().any(|f| store::locked(&file(f))) {
+            a.after(Tick::Save, 2000);
         }
         a.look();
         a.windows();
@@ -550,8 +562,10 @@ impl App {
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
-            let ms = left.subsec_millis() as u64 + 2;
-            self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
+            // Nobody watches it run on a dark screen or behind a game. Then only its end counts.
+            let seen = bar || self.visible && self.shown.panel.is_some();
+            let ms = if seen { left.subsec_millis() as u64 } else { left.as_millis() as u64 } + 2;
+            self.after(Tick::Second, if seen && ms > 990 || left.is_zero() { 1 } else { ms });
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
@@ -728,8 +742,9 @@ impl App {
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
                     crate::update::look(&self.link);
-                    self.after(Tick::Update, LOOK);
                 }
+                // Also while it is switched off: it may be on again by then.
+                self.after(Tick::Update, LOOK);
             }
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
@@ -1049,6 +1064,7 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::NotSaved(p) => self.not_saved(&p),
+            Msg::Picture(path, clip) => self.picture_ready(&path, clip),
             Msg::Ended(exe, ok) => {
                 if !ok {
                     self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
@@ -1159,9 +1175,11 @@ impl App {
             }
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
+                    let chosen = crate::search::chosen(&st.results, st.selected);
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
                     st.results.extend(v.iter().map(crate::search::file_hit));
                     crate::search::sort(&mut st.results);
+                    st.selected = crate::search::follow(&st.results, chosen);
                     self.dirty |= topic::SEARCH;
                 }
             }
@@ -1189,7 +1207,8 @@ impl App {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
-            Msg::Limits(accounts, found) => {
+            Msg::Limits(turn, ..) if !jobs::LIMITS.counts(turn) => {}
+            Msg::Limits(_, accounts, found) => {
                 if st.found.codex_since != found.codex_since {
                     // A new account's lower usage is not a reset of the previous plan.
                     self.used_up.retain(|(id, _, _), _| id != "codex");
@@ -1206,6 +1225,15 @@ impl App {
                     st.update.stage = Stage::Fetching(v);
                     self.dirty |= topic::UPDATE;
                 }
+            }
+            Msg::Arrived(b) => {
+                // Asked before anything is replaced: the old version watches over the new one, and ends this one if it stays.
+                let release = self.st.update.release.clone().filter(|_| self.st.update.busy());
+                match release {
+                    Some(r) if self.all_saved() => crate::update::place(&self.link, b, r, self.run.trial),
+                    _ => self.st.update.stage = Stage::Rest,
+                }
+                self.dirty |= topic::UPDATE;
             }
             Msg::Updated(Ok(())) => {
                 st.update.stage = Stage::Ready;
@@ -1352,6 +1380,8 @@ impl App {
         self.start_over();
     }
     pub fn start_over(&mut self) {
+        // What an open panel had started must end with it.
+        self.close(false);
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
@@ -1452,8 +1482,9 @@ impl App {
         if q.trim().is_empty() {
             return;
         }
+        let chosen = crate::search::chosen(&self.st.results, self.st.selected);
         self.st.results = crate::search::refresh(&self.st, &q, &self.st.results);
-        self.st.selected = self.st.selected.min(self.st.results.len().saturating_sub(1));
+        self.st.selected = crate::search::follow(&self.st.results, chosen);
     }
 
     /// Exchange pins that cannot be started for the apps they stand for.
@@ -1834,6 +1865,7 @@ impl App {
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
+        self.soft = false;
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Switcher {
             self.clear_switch();
@@ -1846,12 +1878,23 @@ impl App {
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
-        self.soft = false;
         self.switch_cursor = None;
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
+        if back {
+            self.give_back_keyboard();
+        }
+        self.before = 0;
+        if self.game {
+            if let Some(screen) = self.screen_mut(p.monitor) {
+                screen.vanish(true);
+            }
+        }
+    }
+    /// To the window that had it before one of ours took it.
+    fn give_back_keyboard(&mut self) {
         let mine = wins::foreground();
-        if back && self.before != 0 && self.screens.iter().any(|s| s.input == mine) {
+        if self.before != 0 && self.screens.iter().any(|s| s.input == mine) {
             // The window that was in front may be the one that was just closed.
             let next = Some(self.before).filter(|w| wins::exists(*w)).or_else(|| self.st.wins.iter().find(|w| !w.minimized && wins::exists(w.hwnd)).map(|w| w.hwnd));
             if let Some(w) = next {
@@ -1859,10 +1902,13 @@ impl App {
             }
         }
         self.before = 0;
-        if self.game {
-            if let Some(screen) = self.screen_mut(p.monitor) {
-                screen.vanish(true);
-            }
+    }
+    /// Close a menu when nothing else is going to take the keyboard.
+    pub fn dismiss_menu(&mut self) {
+        let was = self.shown.menu.is_some();
+        self.close_menu();
+        if was && self.shown.panel.is_none() {
+            self.give_back_keyboard();
         }
     }
     pub fn forget_password(&mut self) {
@@ -1884,8 +1930,12 @@ impl App {
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
-                if wins::foreground() != h {
-                    self.before = wins::foreground();
+                let front = wins::foreground();
+                if front != h {
+                    // One of ours on another screen is not where the user was.
+                    if !self.screens.iter().any(|s| s.input == front) {
+                        self.before = front;
+                    }
                     win::focus(h);
                 }
             }
@@ -2250,6 +2300,7 @@ impl App {
             self.after(Tick::Agents, 0);
         }
         if was.ai != now.ai {
+            jobs::LIMITS.next();
             self.after(Tick::Limits, 0);
         }
         if now.general.updates && !was.general.updates {
@@ -2275,7 +2326,38 @@ impl App {
         self.dirty = topic::ALL;
     }
 
+    /// Files that were busy when the program started: put what is in them together with what there is by now.
+    fn reclaim(&mut self) {
+        if let Some(text) = store::recover_text(&file(CONFIG)) {
+            let cfg = self.st.cfg.over(&text);
+            self.set(|c| *c = cfg);
+        }
+        if let Some(mut old) = store::recover::<Vec<Todo>>(&file(TODOS)) {
+            old.append(&mut self.st.todos);
+            self.st.todos = old;
+            (self.unsaved.todos, self.dirty) = (true, topic::ALL);
+            // As at the start, when it was not there yet.
+            self.tidy();
+        }
+        if let Some(mut old) = store::recover::<Vec<OwnEvent>>(&file(OWN)) {
+            old.append(&mut self.st.own);
+            self.st.own = old;
+            (self.unsaved.own, self.dirty) = (true, topic::ALL);
+            // As at the start, when it was not there yet.
+            self.tidy();
+        }
+        if let Some(old) = store::recover::<Stash>(&file(STASH)) {
+            let gone = self.st.stash.absorb(old);
+            self.forget_pictures(gone);
+        }
+        if let Some(old) = store::recover::<ScreenTime>(&file(SCREEN)) {
+            self.st.screen.absorb(old);
+            (self.unsaved.screen, self.dirty) = (true, topic::ALL);
+        }
+    }
+
     pub fn save(&mut self) {
+        self.reclaim();
         let u = std::mem::take(&mut self.unsaved);
         let (st, to) = (&self.st, &self.writer);
         let mut ok = true;
@@ -2298,6 +2380,9 @@ impl App {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
             self.later(Tick::Save, 30_000);
+        }
+        if FILES.iter().any(|f| store::locked(&file(f))) {
+            self.after(Tick::Save, 30_000);
         }
     }
     /// The same for a file that could not be written on the other thread.
@@ -2330,8 +2415,8 @@ impl App {
     pub fn quit(&mut self) {
         self.quit = true;
     }
-    fn leave(&mut self) -> bool {
-        self.screen_time();
+    /// Save everything, or let the user decide what happens if that does not work. `false`: stay.
+    fn all_saved(&mut self) -> bool {
         while !self.save_now() {
             let answer = unsafe {
                 MessageBoxW(
@@ -2346,6 +2431,16 @@ impl App {
                 IDNO => break,
                 _ => return false,
             }
+        }
+        true
+    }
+    fn leave(&mut self) -> bool {
+        self.screen_time();
+        // Before an update this has been asked already, and the old version does not wait for another answer.
+        if matches!(self.st.update.stage, Stage::Ready) {
+            self.save_now();
+        } else if !self.all_saved() {
+            return false;
         }
         audio::stop_listening();
         keys::stop();

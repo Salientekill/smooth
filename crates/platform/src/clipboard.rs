@@ -15,6 +15,11 @@ pub enum Clip {
     Image(Pixels),
     /// A picture as a PNG file has it, with whatever is transparent in it.
     Png(Vec<u8>),
+    /// The same, and once more as a plain bitmap.
+    Both {
+        png: Vec<u8>,
+        dib: Vec<u8>,
+    },
 }
 
 struct Open;
@@ -84,8 +89,13 @@ unsafe fn copy(g: HGLOBAL) -> Option<Vec<u8>> {
     }
 }
 
-pub fn read(owner: isize) -> Option<Clip> {
-    read_changed(owner, &mut 0)
+/// The text somebody pastes into a field of ours. What a program wants kept out of lists may be pasted all the same.
+pub fn read_text(owner: isize) -> Option<String> {
+    unsafe {
+        let _open = Open::new(owner)?;
+        IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).ok()?;
+        text_in(HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0))
+    }
 }
 
 /// Several notifications may refer to the same clipboard contents. Check while
@@ -159,7 +169,7 @@ fn dib(b: &[u8]) -> Option<Pixels> {
         }
         let h = std::ptr::read_unaligned(b.as_ptr() as *const BITMAPINFOHEADER);
         let (w, rows) = (h.biWidth, h.biHeight.unsigned_abs());
-        if h.biSize < 40 || w <= 0 || rows == 0 || w > 20_000 || rows > 20_000 || !matches!(h.biBitCount, 8 | 16 | 24 | 32) {
+        if h.biSize < 40 || w <= 0 || rows == 0 || w as u64 * rows as u64 > crate::image::MOST_PIXELS || !matches!(h.biBitCount, 8 | 16 | 24 | 32) {
             return None;
         }
         let colors = if h.biBitCount <= 8 {
@@ -205,11 +215,24 @@ fn put(format: u32, data: &[u8]) -> bool {
         let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
         let p = GlobalLock(g) as *mut u8;
         if p.is_null() {
+            let _ = GlobalFree(Some(g));
             return false;
         }
         std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
         let _ = GlobalUnlock(g);
-        SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
+        let taken = SetClipboardData(format, Some(HANDLE(g.0))).is_ok();
+        if !taken {
+            // It belongs to Windows only once Windows has it.
+            let _ = GlobalFree(Some(g));
+        }
+        taken
+    }
+}
+/// A PNG file in both forms, because half of all programs know only one of them. Takes a while for a big one.
+pub fn both(png: Vec<u8>) -> Clip {
+    match crate::image::decode(&png, 0) {
+        Ok(p) => Clip::Both { dib: as_dib(&p), png },
+        Err(_) => Clip::Png(png),
     }
 }
 pub fn write(owner: isize, c: &Clip) -> bool {
@@ -227,10 +250,10 @@ pub fn write(owner: isize, c: &Clip) -> bool {
                 put(CF_HDROP.0 as u32, &b)
             }
             Clip::Image(p) => put(CF_DIB.0 as u32, &as_dib(p)),
-            // Both, because half of all programs know only one of them.
-            Clip::Png(b) => {
-                let plain = crate::image::decode(b, 0).is_ok_and(|p| put(CF_DIB.0 as u32, &as_dib(&p)));
-                put(RegisterClipboardFormatW(PNG), b) || plain
+            Clip::Png(b) => put(RegisterClipboardFormatW(PNG), b),
+            Clip::Both { png, dib } => {
+                let plain = put(CF_DIB.0 as u32, dib);
+                put(RegisterClipboardFormatW(PNG), png) || plain
             }
         }
     }

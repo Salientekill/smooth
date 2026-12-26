@@ -256,8 +256,8 @@ A running program cannot be overwritten, but it can be renamed. So:
 1. The download goes next to the program as `smooth.new.exe`, and has to answer `--version` with `Smooth x.y.z`, the version it was announced as.
    A file for another processor, or one that a virus scanner took away, fails here, while nothing has changed yet.
 2. The program is renamed to `smooth.old.exe`, the new one to `smooth.exe`.
-3. `smooth.old.exe --handover` waits for the running copy to end, starts the new one and watches it for 20 seconds. If it ends badly or has no
-   windows by then, the names are changed back, the old version starts, and says what happened.
+3. `smooth.old.exe --handover` waits for the running copy to end, starts the new one and watches it for 20 seconds, or 40 on a slow computer. If it ends badly
+   or has not started completely by then (a mark on its hidden window says so), the names are changed back, the old version starts, and says what happened.
 4. The new copy deletes `smooth.old.exe` once that is over.
 
 So two things have to stay as they are, because older versions rely on them: the name of the file in a release, and the answer to `--version`.
@@ -280,7 +280,8 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `claude.json` | the last plan limits Claude Code reported |
 | `crash.txt` | the last panic, if there was one; it is not sent anywhere |
 
-Every file is written next to the old one and then swapped in, so a power cut leaves either the old or the new version.
+Every file is written next to the old one and then swapped in, so a power cut leaves either the old or the new version. A file that is busy when the program starts is
+left alone and tried again every 30 seconds; what is in it is then put together with what was added meanwhile.
 
 ## Trying things
 

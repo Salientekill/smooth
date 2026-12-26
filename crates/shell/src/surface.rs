@@ -95,8 +95,11 @@ impl Body {
         let k = cx.scale;
         let tile = tile(k);
         let last = ((self.total / tile).ceil() as i32 - 1).max(0);
-        let from = (((self.scroll - tile * 1.5) / tile).floor() as i32).clamp(0, last);
-        let to = (((self.scroll + self.area.h + tile * 1.5) / tile).floor() as i32).clamp(0, last);
+        // Some more on both sides, ready for being scrolled to. What has changed is only painted where it can be seen, and
+        // the rest goes until it is needed again.
+        let more = tile * if again { 0.5 } else { 1.5 };
+        let from = (((self.scroll - more) / tile).floor() as i32).clamp(0, last);
+        let to = (((self.scroll + self.area.h + more) / tile).floor() as i32).clamp(0, last);
         let kids = self.scroller.Children()?;
         let pad = if again { 0 } else { 3 };
         self.strips.retain(|i, l| {
@@ -359,7 +362,7 @@ impl Page {
         if swap {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
-            self.focus(cx, w, None)?;
+            self.focus(cx, w, None, false)?;
         }
         Ok(())
     }
@@ -709,8 +712,9 @@ impl Page {
         Ok(())
     }
 
-    /// The frame that shows where the keyboard is.
-    pub fn focus(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
+    /// The frame that shows where the keyboard is. `reveal`: scroll there. Not after a mere repaint, somebody may have
+    /// scrolled away from it.
+    pub fn focus(&mut self, cx: &Cx, w: &What, p: Option<Place>, reveal: bool) -> Result<()> {
         if let Some(f) = &self.focus {
             f.hide(Duration::ZERO)?;
         }
@@ -737,7 +741,10 @@ impl Page {
                     b.focus = Some(f);
                 }
                 b.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)?;
-                b.show(cx, w, r)
+                if reveal {
+                    b.show(cx, w, r)?;
+                }
+                Ok(())
             }
         }
     }

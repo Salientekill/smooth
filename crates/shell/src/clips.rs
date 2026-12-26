@@ -22,6 +22,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+/// Texts and files as they go to the clipboard, or nothing if they are gone. Pictures take longer: see `picture_ready`.
+fn clip(k: &StashKind) -> Option<clipboard::Clip> {
+    match k {
+        StashKind::Text(t) | StashKind::Code { code: t, .. } => Some(clipboard::Clip::Text(t.clone())),
+        StashKind::Files(f) => Some(f.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>()).filter(|f| !f.is_empty()).map(clipboard::Clip::Files),
+        StashKind::Image(_) => None,
+    }
+}
 /// On its way to where the user was writing.
 pub struct Pasting {
     what: Option<StashKind>,
@@ -233,16 +241,11 @@ impl App {
     // Using it.
 
     /// Put it on the clipboard, if it is still there.
-    fn put(&mut self, k: &StashKind) -> bool {
+    fn put(&mut self, clip: Option<clipboard::Clip>) -> bool {
         // Automatic checks leave the user's clipboard alone.
         if self.run.hands_off {
             return true;
         }
-        let clip = match k {
-            StashKind::Text(t) | StashKind::Code { code: t, .. } => Some(clipboard::Clip::Text(t.clone())),
-            StashKind::Files(f) => Some(f.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>()).filter(|f| !f.is_empty()).map(clipboard::Clip::Files),
-            StashKind::Image(p) => std::fs::read(p).ok().map(clipboard::Clip::Png),
-        };
         match clip {
             Some(c) => clipboard::write(self.link_host(), &c),
             None => {
@@ -253,10 +256,36 @@ impl App {
     }
     pub fn copy_item(&mut self, id: u64) {
         let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
-        if self.put(&k) {
-            self.keep(k);
-            self.close(true);
-            self.say(tr("Copied"), "");
+        if let (StashKind::Image(p), false) = (&k, self.run.hands_off) {
+            crate::jobs::picture(&self.link, p.clone());
+            self.copying = Some(k);
+            return;
+        }
+        // A picture that is still being read must not replace this one later.
+        self.copying = None;
+        if self.put(clip(&k)) {
+            self.has_copied(k);
+        }
+    }
+    fn has_copied(&mut self, k: StashKind) {
+        self.keep(k);
+        self.close(true);
+        self.say(tr("Copied"), "");
+    }
+    /// A picture has been read, for whoever is still waiting for it.
+    pub fn picture_ready(&mut self, path: &str, clip: Option<clipboard::Clip>) {
+        let this = |k: &Option<StashKind>| matches!(k, Some(StashKind::Image(p)) if p == path);
+        if let Some(mut p) = self.pasting.take_if(|p| this(&p.what)) {
+            if self.put(clip) {
+                p.what = None;
+                wins::activate(p.to);
+                self.pasting = Some(p);
+                self.later(Tick::Paste, 0);
+            }
+        } else if let Some(k) = self.copying.take_if(|k| this(&Some(k.clone()))) {
+            if self.put(clip) {
+                self.has_copied(k);
+            }
         }
     }
     /// Copy it, go back to the window the user was in, and press Ctrl+V there.
@@ -268,18 +297,25 @@ impl App {
         if blocked || self.run.hands_off {
             return self.copy_item(id);
         }
+        self.copying = None;
         // Moving up is for when nobody is looking any more.
         self.close(false);
         self.keep(k.clone());
+        if let StashKind::Image(p) = &k {
+            // `picture_ready` goes on.
+            crate::jobs::picture(&self.link, p.clone());
+            self.cancel(Tick::Paste);
+        } else {
+            self.later(Tick::Paste, 0);
+        }
         self.pasting = Some(Pasting { what: Some(k), to, since: Instant::now(), there: None });
-        self.later(Tick::Paste, 0);
     }
     /// The next step on the way. It waits for the keys that chose it to be released: an Enter that is
     /// still down would repeat in the other window, and in a chat that sends the message.
     pub fn go_on_pasting(&mut self) {
         let Some(mut p) = self.pasting.take() else { return };
         if let Some(k) = p.what.take() {
-            if !self.put(&k) {
+            if !self.put(clip(&k)) {
                 return;
             }
             wins::activate(p.to);

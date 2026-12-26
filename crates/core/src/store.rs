@@ -47,44 +47,67 @@ fn keep_bad(path: &Path) {
     }
 }
 
+/// One try at a file: its text, or `None` if there is no such file.
+fn attempt(path: &Path) -> std::io::Result<Option<String>> {
+    let b = match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            unreadable().lock().unwrap().remove(path);
+            return Ok(None);
+        }
+        b => b?,
+    };
+    unreadable().lock().unwrap().remove(path);
+    if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
+        // What Notepad calls Unicode.
+        return Ok(Some(String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())));
+    }
+    let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&b);
+    if std::str::from_utf8(b).is_err() {
+        keep_bad(path);
+    }
+    Ok(Some(String::from_utf8_lossy(b).into_owned()))
+}
+
 /// The text of a file, or `None` if there is no such file. What the program cannot read it would
 /// replace with the next save, so a file that is busy is tried again, and one that is not proper
 /// text is copied to `.bad` first.
 pub fn read(path: &Path) -> Option<String> {
     for wait in [0, 50, 150, 400, 900] {
         std::thread::sleep(std::time::Duration::from_millis(wait));
-        match std::fs::read(path) {
-            Ok(b) => {
-                unreadable().lock().unwrap().remove(path);
-                if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
-                    // What Notepad calls Unicode.
-                    return Some(String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()));
-                }
-                let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&b);
-                if std::str::from_utf8(b).is_err() {
-                    keep_bad(path);
-                }
-                return Some(String::from_utf8_lossy(b).into_owned());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                unreadable().lock().unwrap().remove(path);
-                return None;
-            }
-            Err(_) => {}
+        if let Ok(text) = attempt(path) {
+            return text;
         }
     }
-    // An inaccessible file may still be valid. Leave it untouched.
+    // An inaccessible file may still be valid. Leave it untouched, until `recover` gets at it.
     unreadable().lock().unwrap().insert(path.to_path_buf());
     None
 }
 
-/// Reads a file, or gives the default. A file that makes no sense is kept as `.bad`.
-pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Some(text) = read(path) else { return T::default() };
-    serde_json::from_str(&text).unwrap_or_else(|_| {
+fn parsed<T: DeserializeOwned + Default>(path: &Path, text: &str) -> T {
+    serde_json::from_str(text).unwrap_or_else(|_| {
         keep_bad(path);
         T::default()
     })
+}
+/// Reads a file, or gives the default. A file that makes no sense is kept as `.bad`.
+pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
+    read(path).map_or_else(T::default, |text| parsed(path, &text))
+}
+
+/// Whether this file could not be read. Nothing is written to it until `recover` has.
+pub fn locked(path: &Path) -> bool {
+    unreadable().lock().unwrap().contains(path)
+}
+/// What is in a file that could not be read before, once it can be. Does not wait. From then on it can be written
+/// again, so whoever asks must put this together with what there is by now.
+pub fn recover<T: DeserializeOwned + Default>(path: &Path) -> Option<T> {
+    recover_text(path).map(|text| parsed(path, &text))
+}
+pub fn recover_text(path: &Path) -> Option<String> {
+    if !locked(path) {
+        return None;
+    }
+    attempt(path).ok().flatten()
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
@@ -217,6 +240,15 @@ pub struct ScreenTime {
 }
 
 impl ScreenTime {
+    /// Adds up what was counted in two places.
+    pub fn absorb(&mut self, old: ScreenTime) {
+        for (day, apps) in old.days {
+            let mine = self.days.entry(day).or_default();
+            for (app, secs) in apps {
+                *mine.entry(app).or_default() += secs;
+            }
+        }
+    }
     pub fn add(&mut self, day: Date, app: &str, secs: i64) {
         *self.days.entry(day.key()).or_default().entry(app.to_string()).or_default() += secs;
         let oldest = day.add(-60).key();
@@ -292,6 +324,36 @@ mod tests {
         assert_eq!(read(&path).as_deref(), Some("valid"));
         write_atomic(&path, b"replacement").unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_was_busy_is_found_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("smooth-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.json");
+        std::fs::write(&path, "[1, 2]").unwrap();
+        assert_eq!(recover::<Vec<i32>>(&path), None, "nothing was wrong with it");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert!(load::<Vec<i32>>(&path).is_empty() && locked(&path));
+        assert_eq!(recover::<Vec<i32>>(&path), None, "still busy");
+        assert!(locked(&path) && write_atomic(&path, b"[3]").is_err());
+        drop(held);
+        assert_eq!(recover::<Vec<i32>>(&path), Some(vec![1, 2]));
+        assert!(!locked(&path));
+        write_atomic(&path, b"[1, 2, 3]").unwrap();
+        assert_eq!(recover::<Vec<i32>>(&path), None, "only once");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn screen_time_of_two_readings_adds_up() {
+        let d = Date::new(2026, 12, 24);
+        let (mut a, mut b) = (ScreenTime::default(), ScreenTime::default());
+        a.add(d, "Edge", 60);
+        b.add(d, "Edge", 30);
+        b.add(d.add(-1), "Notepad", 5);
+        a.absorb(b);
+        assert_eq!((a.total(d), a.total(d.add(-1))), (90, 5));
     }
     #[test]
     fn the_last_of_many_writes_stays() {

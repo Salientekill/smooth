@@ -166,13 +166,12 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
 
 /// Compare readings across recent session files: Windows can report an older
 /// modification time even when a newer event is already readable.
-pub fn newest_codex<T>(files: &[(i64, T)], signed_in: Option<i64>, read: impl Fn(&T) -> Option<Vec<u8>>) -> Option<Plan> {
+pub fn newest_codex<T>(files: &[(i64, T)], signed_in: Option<i64>, mut read: impl FnMut(&T, i64) -> Option<Plan>) -> Option<Plan> {
     let mut best: Option<Plan> = None;
     for (at, file) in files {
-        let Some(bytes) = read(file) else { continue };
         // File timestamps alone cannot establish which side of a sign-in a reading belongs to.
         let fallback = if signed_in.is_some() { 0 } else { *at };
-        let Some(plan) = codex(&String::from_utf8_lossy(&bytes), fallback) else { continue };
+        let Some(plan) = read(file, fallback) else { continue };
         if signed_in.is_some_and(|t| plan.seen <= t) {
             continue;
         }
@@ -341,7 +340,7 @@ mod tests {
         let older = r#"{"timestamp":100,"payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":10,"resets_in_seconds":100}}}}"#;
         let newer = r#"{"timestamp":200,"payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":20,"resets_in_seconds":100}}}}"#;
         let files = [(300, older), (50, newer)];
-        let read = |s: &&str| Some(s.as_bytes().to_vec());
+        let read = |s: &&str, seen| codex(s, seen);
         let selected = newest_codex(&files, Some(150), read).unwrap();
         assert_eq!((selected.seen, selected.windows[0].used, selected.windows[0].resets_at), (200, 20.0, 300));
     }
@@ -349,7 +348,7 @@ mod tests {
     fn switching_accounts_waits_for_a_new_reading() {
         let line = r#"{"timestamp":90,"payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":99,"resets_at":700}}}}"#;
         let files = [(130, line), (119, line)];
-        let read = |s: &&str| Some(s.as_bytes().to_vec());
+        let read = |s: &&str, seen| codex(s, seen);
         assert_eq!(newest_codex(&files, None, read).unwrap().seen, 90);
         assert_eq!(newest_codex(&files, Some(100), read), None);
         assert_eq!(newest_codex(&files, Some(90), read), None);
@@ -382,7 +381,7 @@ mod tests {
         assert_eq!(p.seen, 60);
         assert_eq!(p.windows, [win(80.0, 90, 18000)]);
         let files = [(120, Some(line.to_string())), (100, None), (80, Some(line.replace("01:00", "01:15"))), (70, None)];
-        let newest = newest_codex(&files, None, |file| Some(file.as_ref()?.as_bytes().to_vec())).unwrap();
+        let newest = newest_codex(&files, None, |file, seen| codex(file.as_ref()?, seen)).unwrap();
         assert_eq!((newest.seen, newest.windows[0].resets_at), (75, 105));
     }
     const T3: &str = r#"{"displayName":"Work","driver":"cursor","instanceId":"cursor_work","enabled":true,"auth":{"x":1},"usageLimits":{"checkedAt":"1970-01-02T00:00:10.500Z","windows":[

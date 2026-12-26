@@ -101,8 +101,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         return vec![];
     }
     let mut v = vec![];
-    if let Some(x) = calc::eval(q, smooth_platform::util::decimal_comma()) {
-        let s = calc::show(x);
+    let comma = smooth_platform::util::decimal_comma();
+    if let Some(x) = calc::eval(q, comma) {
+        let s = calc::show(x, comma);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
     let words: Vec<&str> = q.split_whitespace().collect();
@@ -166,6 +167,15 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
 pub fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
 }
+type Chosen = Option<(String, String, &'static str)>;
+/// What the user has moved to. Nobody has chosen the first one, it only stands at the top.
+pub fn chosen(v: &[Hit], selected: usize) -> Chosen {
+    v.get(selected).filter(|_| selected > 0).map(|h| (h.title.clone(), h.sub.clone(), h.kind))
+}
+/// Where that is now that others have come in between.
+pub fn follow(v: &[Hit], chosen: Chosen) -> usize {
+    chosen.and_then(|c| v.iter().position(|h| h.title == c.0 && h.sub == c.1 && h.kind == c.2)).filter(|i| *i < crate::views::start::ROWS).unwrap_or(0)
+}
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
@@ -184,6 +194,16 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn what_was_chosen_stays_chosen() {
+        let one = |t: &str, score| hit(t, "", IconRef::Glyph(g::GLOBE), "Web", Act::None, score);
+        let mut v = vec![one("app", 90), one("web", 40)];
+        let (first, second) = (chosen(&v, 0), chosen(&v, 1));
+        v.insert(0, one("file", 95));
+        assert_eq!(follow(&v, second), 2);
+        assert_eq!(follow(&v, first), 0, "the best one is offered until somebody moves");
+        assert_eq!(follow(&v[..1], chosen(&v, 2)), 0);
     }
     #[test]
     fn the_obvious_answer_comes_first() {

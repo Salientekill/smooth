@@ -128,14 +128,19 @@ fn time_at(say: Say, low: &[String], at: usize) -> Option<(i64, usize, bool)> {
     Some((t.minutes()?, i - at, t.dotted))
 }
 
-/// A short form is a day after a joiner ("on sat", "w pt"), or when it is not the first word and nothing but a time follows
-/// it ("Dentist sat 3pm"). Never right after "the".
+/// A short form is a day after a joiner ("on sat", "w pt"), when a time follows it ("Dentist sat 3pm", "segunda às 14h"), or
+/// when it is the last word but not the first. Never right after "the". What could be a price only counts at the end.
 fn means_day(say: Say, low: &[String], at: usize, n: usize) -> bool {
     if ends_with(say, |w| &w.joiners, &low[..at]) > 0 {
         return true;
     }
     let rest = at + n;
-    at > 0 && low[at - 1] != "the" && (rest == low.len() || time_at(say, low, rest).is_some_and(|t| rest + t.1 == low.len()))
+    let said = phrase(say, |w| &w.at, low, rest).unwrap_or(0);
+    let time = || time_at(say, low, rest + said).is_some_and(|(_, n, dotted)| !dotted || said > 0 || rest + n == low.len());
+    if at == 0 {
+        return time();
+    }
+    low[at - 1] != "the" && (rest == low.len() || time())
 }
 /// A month that is named from `at` on, how many words that takes, and whether nothing else is written like this behind the
 /// number of a day. `behind`: one stands in front of it. If not, accents must be right: "Marco 5" is not `março`.
@@ -195,6 +200,34 @@ fn date_in_one(say: Say, word: &str) -> Option<(Option<i32>, u8, u8)> {
         (sure && valid(year.unwrap_or(2028), m, d).is_some()).then_some((year, m, d))
     })
 }
+/// `15/01`, `5/1/2027`: a year if there is one, the month and the day, and whether it can be nothing but a date. The month only
+/// comes first where all languages write it like this, or where it makes no sense otherwise.
+fn date_in_digits(say: Say, word: &str) -> Option<(Option<i32>, u8, u8, bool)> {
+    let parts: Vec<&str> = word.split('/').collect();
+    let number = |s: &str| s.parse::<u8>().ok().filter(|_| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()));
+    let (a, b) = (number(parts.first()?)?, number(parts.get(1)?)?);
+    let year = match parts[2..] {
+        [] => None,
+        [y] if y.bytes().all(|b| b.is_ascii_digit()) && matches!(y.len(), 2 | 4) => Some(y.parse::<i32>().ok()? + if y.len() == 2 { 2000 } else { 0 }),
+        _ => return None,
+    };
+    let real = |(m, d): (u8, u8)| (1..=12).contains(&m) && d > 0 && valid(year.unwrap_or(2028), m, d).is_some();
+    let both = if say.iter().all(|w| w.month_first) { [(a, b), (b, a)] } else { [(b, a), (a, b)] };
+    let (m, d) = both.into_iter().find(|x| real(*x))?;
+    Some((year, m, d, year.is_some() || parts[..2].iter().all(|p| p.len() == 2)))
+}
+/// "dia 15": the next day with that number, and how many words it takes.
+fn day_of_month(say: Say, low: &[String], at: usize, today: Date) -> Option<(Date, usize)> {
+    if !["dia", "día"].contains(&low[at].as_str()) || !has(say, |w| &w.date_joiners, &low[at]) {
+        return None;
+    }
+    let (d, _) = day_number(say, low.get(at + 1)?)?;
+    // "dia 5 de março" is found by its month, and "todo dia 8 h" is about the time.
+    if date_at(say, low, at + 1, today, true).is_some() || time_at(say, low, at + 1).is_some() {
+        return None;
+    }
+    (0..62).map(|n| today.add(n)).find(|x| x.d == d).map(|x| (x, 2))
+}
 /// A date that begins at this word, and how many words it takes: "Jan 5", "the 5th of January 2027", "5. Januar". No day when
 /// that one is over: then it is only mentioned, and nobody would find there what is added now. `sure`: what stands in front of
 /// it already says that it is one.
@@ -222,8 +255,13 @@ fn date_at(say: Say, low: &[String], at: usize, today: Date, sure: bool) -> Opti
     let from = at + first.is_some() as usize;
     // A number alone behind the month, and only a joiner of a language that writes it like this makes it a date.
     let mut month_first = false;
+    // `1/2` can be a half.
+    let mut fraction = false;
     let (y, m, d, mut end, mut sure) = if let Some((y, m, d)) = low.get(from).and_then(|w| date_in_one(say, w)) {
         (first.or(y), m, d, from + 1, true)
+    } else if let Some((y, m, d, clear)) = low.get(from).and_then(|w| date_in_digits(say, w)) {
+        fraction = !clear;
+        (first.or(y), m, d, from + 1, sure || clear)
     } else if let Some((d, th)) = day_number(say, low.get(from)?) {
         let i = of(from + 1);
         let (m, n, only) = (i < low.len()).then(|| month_at(say, low, i, true))??;
@@ -259,7 +297,7 @@ fn date_at(say: Say, low: &[String], at: usize, today: Date, sure: bool) -> Opti
         let joins = |w: &&'static Words| ends_with(&[*w], |w| &w.joiners, &low[..at]) > 0 && (w.month_first || !month_first);
         ends_with(say, |w| &w.date_joiners, &low[..at]) > 0 || say.iter().any(joins)
     };
-    let meant = sure || y.is_some() || at == 0 || end == low.len() || time_behind() || joined() || time_before();
+    let meant = sure || y.is_some() || !fraction && (at == 0 || end == low.len()) || time_behind() || joined() || time_before();
     meant.then_some((day, end - at))
 }
 /// How many words from `at` on are the name of the weekday that `day` is.
@@ -293,6 +331,7 @@ fn day_at(say: Say, low: &[String], at: usize, today: Date) -> Option<(Option<Da
         Some((Some(today.add(if ahead == 0 { 7 } else { ahead })), n, false))
     });
     let date = date_at(say, low, at, today, false).map(|(d, n)| (d, n, true));
+    let date = date.or_else(|| day_of_month(say, low, at, today).map(|(d, n)| (Some(d), n, true)));
     near.chain(named).chain(date).max_by_key(|d| d.1)
 }
 
@@ -585,6 +624,16 @@ mod tests {
             ("pt", "Ligar depois de amanhã às 9h", "Ligar", 2, Some(540)),
             ("pt", "Jantar no sábado 20:00", "Jantar", 2, Some(1200)),
             ("pt", "A segunda parte", "A segunda parte", 0, None),
+            ("pt", "Reunião segunda às 14h", "Reunião", 4, Some(840)),
+            ("pt", "Reunião sexta às 9h", "Reunião", 1, Some(540)),
+            ("pt", "Reunião segunda às 14h com Ana", "Reunião com Ana", 4, Some(840)),
+            ("pt", "Segunda às 14h reunião", "reunião", 4, Some(840)),
+            ("pt", "Ler a segunda parte às 14h", "Ler a segunda parte", 0, Some(840)),
+            ("de", "Zahnarzt Di um 15 Uhr", "Zahnarzt", 5, Some(900)),
+            ("es", "Cena mar a las 20:00", "Cena", 5, Some(1200)),
+            ("en", "Dentist sat 3pm with Sam", "Dentist with Sam", 2, Some(900)),
+            ("en", "Dentist mon at 3pm", "Dentist", 4, Some(900)),
+            ("en", "Paid sun 12.50 for lunch", "Paid sun 12.50 for lunch", 0, None),
             ("pt", "Depois de amanhã, 9h dentista", "dentista", 2, Some(540)),
             ("pt", "Ligar depois de comer", "Ligar depois de comer", 0, None),
             ("pt", "Dentista 9h amanhã", "Dentista", 1, Some(540)),
@@ -715,6 +764,36 @@ mod tests {
             let Some(e) = read(&say(&["en", code]), text, t, t) else { return Some(format!("{code}: {text} -> no entry")) };
             let got = (e.title.as_str(), e.day.key(), e.minutes);
             (got != (*title, day.to_string(), *time)).then(|| format!("{code}: {text} -> {got:?}"))
+        });
+        assert_eq!(wrong.collect::<Vec<_>>(), Vec::<String>::new());
+    }
+    #[test]
+    fn dates_in_digits() {
+        let t = Date::new(2026, 12, 24);
+        let all = [
+            (&["en", "pt"][..], "Dentista 15/01 às 14h", "Dentista", "2027-01-15", Some(840)),
+            (&["en", "pt"], "Dentista dia 15/01", "Dentista", "2027-01-15", None),
+            (&["en", "pt"], "Dentista 15/01/2027", "Dentista", "2027-01-15", None),
+            (&["en", "pt"], "Pagar 5/1/27", "Pagar", "2027-01-05", None),
+            (&["en", "pt"], "Dentista dia 15 às 14h", "Dentista", "2027-01-15", Some(840)),
+            (&["en", "pt"], "Dentista no dia 28", "Dentista", "2026-12-28", None),
+            (&["en", "pt"], "Viagem dia 31 com Ana", "Viagem com Ana", "2026-12-31", None),
+            (&["en", "es"], "Dentista el día 15 a las 15:30", "Dentista", "2027-01-15", Some(930)),
+            (&["en"], "Pay rent 1/5/2027", "Pay rent", "2027-01-05", None),
+            (&["en"], "Pay rent 1/5 at 3pm", "Pay rent", "2027-01-05", Some(900)),
+            // Only one way round makes sense.
+            (&["en"], "Pay rent 15/1/2027", "Pay rent", "2027-01-15", None),
+            // Not dates.
+            (&["en", "pt"], "Comprar 1/2 kg", "Comprar 1/2 kg", "2026-12-24", None),
+            (&["en", "pt"], "Suporte 24/7", "Suporte 24/7", "2026-12-24", None),
+            (&["en", "pt"], "Dentista 31/02", "Dentista 31/02", "2026-12-24", None),
+            (&["en", "pt"], "Rever 15/01/2025", "Rever 15/01/2025", "2026-12-24", None),
+            (&["en", "pt"], "Todo dia 8 h academia", "Todo dia academia", "2026-12-24", Some(480)),
+        ];
+        let wrong = all.iter().filter_map(|(codes, text, title, day, time)| {
+            let e = read(&say(codes), text, t, t)?;
+            let got = (e.title.as_str(), e.day.key(), e.minutes);
+            (got != (*title, day.to_string(), *time)).then(|| format!("{text} -> {got:?}"))
         });
         assert_eq!(wrong.collect::<Vec<_>>(), Vec::<String>::new());
     }

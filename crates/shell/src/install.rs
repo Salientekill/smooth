@@ -57,7 +57,10 @@ fn shortcut() -> PathBuf {
 
 /// Ask the running copy to leave, and wait until its file is free.
 fn stop(file: &Path) -> Done {
-    call(Call::Quit);
+    // The copy that is running need not be the one that is replaced.
+    if call(Call::Quit).is_some_and(|pid| !crate::guard::ended(pid, Duration::from_secs(10))) {
+        return Err(wrong(tr("Smooth is still running")));
+    }
     for _ in 0..60 {
         if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
             return Ok(());
@@ -121,8 +124,9 @@ pub fn uninstall() -> Done {
         return Ok(());
     }
     let to = home().join("smooth.exe");
-    call(Call::Quit);
-    std::thread::sleep(Duration::from_millis(1500));
+    if let Some(pid) = call(Call::Quit) {
+        crate::guard::ended(pid, Duration::from_secs(10));
+    }
     taskbar::restore();
     if claude_undo().is_ok() {
         // Both were only there to give the status line back.

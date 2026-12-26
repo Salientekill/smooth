@@ -75,6 +75,9 @@ impl Pixels {
 pub(crate) fn wic() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
+/// More than any screen has. Such a picture takes 400 MB, and a small file can claim to be much larger.
+pub(crate) const MOST_PIXELS: u64 = 100_000_000;
+
 fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
     unsafe {
         let (mut w, mut h) = (0, 0);
@@ -89,6 +92,9 @@ fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<
             let s = f.CreateBitmapScaler()?;
             s.Initialize(&src, w, h, WICBitmapInterpolationModeFant)?;
             src = s.cast()?;
+        }
+        if w as u64 * h as u64 > MOST_PIXELS {
+            return Err(E_FAIL.into());
         }
         let c = f.CreateFormatConverter()?;
         c.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
@@ -244,6 +250,25 @@ mod tests {
         let t = trim(p);
         assert_eq!((t.w, t.h), (16, 16));
         assert_eq!(t.bgra.as_chunks::<4>().0.iter().filter(|q| q[3] == 255).count(), 8 * 16);
+    }
+    /// A few bytes can claim to be a picture of any size.
+    #[test]
+    fn a_picture_that_is_far_too_big_is_refused() {
+        let crc = |b: &[u8]| !b.iter().fold(!0u32, |c, x| (0..8).fold(c ^ *x as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }));
+        let png = |side: u32| {
+            let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+            let head: Vec<u8> = [side.to_be_bytes(), side.to_be_bytes()].concat().into_iter().chain([1, 0, 0, 0, 0]).collect();
+            // One black point, not compressed.
+            let data = [0x78, 1, 1, 2, 0, 0xfd, 0xff, 0, 0, 0, 2, 0, 1];
+            for (name, data) in [(b"IHDR", &head[..]), (b"IDAT", &data[..]), (b"IEND", &[])] {
+                let part = [&name[..], data].concat();
+                b.extend((data.len() as u32).to_be_bytes().into_iter().chain(part.iter().copied()).chain(crc(&part).to_be_bytes()));
+            }
+            b
+        };
+        unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).ok().unwrap() };
+        assert_eq!(decode(&png(1), 0).map(|p| (p.w, p.h)).ok(), Some((1, 1)));
+        assert!(decode(&png(40_000), 0).is_err());
     }
     #[test]
     fn blur_keeps_brightness() {

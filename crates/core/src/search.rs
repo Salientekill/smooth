@@ -158,8 +158,19 @@ pub fn as_url(q: &str) -> Option<String> {
     let host = q.split(['/', '?', '#']).next()?;
     let (host, port) = host.split_once(':').unwrap_or((host, "443"));
     let tld = host.rsplit('.').next()?.to_ascii_lowercase();
-    let known = ["com", "org", "net", "io", "dev", "pl", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
-    (host.contains('.') && !host.starts_with('.') && !host.contains('@') && port.parse::<u16>().is_ok() && known.contains(&tld.as_str())).then(|| format!("https://{q}"))
+    // Those that say nothing about a country, and those of the languages Smooth speaks.
+    const KNOWN: [&str; 51] = [
+        "com", "org", "net", "io", "dev", "eu", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs", "info", "pl", "de", "at", "ch", "uk", "us", "ca", "au", "nz", "ie", "in", "br", "pt",
+        "es", "mx", "ar", "cl", "fr", "be", "it", "cz", "sk", "hu", "tr", "ru", "ua", "vn", "jp", "cn", "tw", "hk", "kr", "nl", "se",
+    ];
+    if host.starts_with('.') || host.contains('@') || port.parse::<u16>().is_err() {
+        return None;
+    }
+    let local = host.eq_ignore_ascii_case("localhost") && q.len() > host.len() || host.parse::<std::net::Ipv4Addr>().is_ok();
+    if local {
+        return Some(format!("http://{q}"));
+    }
+    (host.contains('.') && KNOWN.contains(&tld.as_str())).then(|| format!("https://{q}"))
 }
 
 #[cfg(test)]
@@ -167,6 +178,19 @@ mod tests {
     use super::*;
     fn best<'a>(q: &str, names: &[&'a str]) -> Option<&'a str> {
         names.iter().filter_map(|n| score(q, n).map(|s| (s, *n))).max_by_key(|x| x.0).map(|x| x.1)
+    }
+    #[test]
+    fn addresses_of_other_countries_and_of_this_computer() {
+        for q in ["globo.com.br", "gov.br", "lemonde.fr", "elpais.es", "yahoo.co.jp"] {
+            assert_eq!(as_url(q), Some(format!("https://{q}")));
+        }
+        // Nothing at home has a certificate.
+        for q in ["localhost:3000", "localhost/a", "192.168.0.1", "192.168.0.1:8080/x"] {
+            assert_eq!(as_url(q), Some(format!("http://{q}")));
+        }
+        for q in ["localhost", "1.2.3", "256.1.1.1", "1.2.3.4.5", "notes.txt", "localhost:x"] {
+            assert_eq!(as_url(q), None, "{q}");
+        }
     }
     #[test]
     fn ranks() {

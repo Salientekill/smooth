@@ -489,9 +489,19 @@ pub fn cancel_ime(h: isize) {
     }
 }
 
-/// Whether an instance is running and has come far enough to be spoken to.
+const READY: PCWSTR = w!("SmoothReady");
+/// Say that the program has started completely. The window alone is there long before.
+pub fn ready(host: isize) {
+    unsafe {
+        let _ = SetPropW(hwnd(host), READY, Some(HANDLE(1 as _)));
+    }
+}
+fn is_ready(h: HWND) -> bool {
+    unsafe { !GetPropW(h, READY).is_invalid() }
+}
+/// Whether an instance is running and has started completely.
 pub fn there() -> bool {
-    unsafe { FindWindowW(HOST, &home()).is_ok() }
+    unsafe { FindWindowW(HOST, &home()).is_ok_and(is_ready) }
 }
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {
@@ -507,6 +517,15 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_window_alone_does_not_mean_ready() {
+        let h = unsafe { CreateWindowExW(Default::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap() };
+        assert!(!is_ready(h));
+        ready(id(h));
+        assert!(is_ready(h));
+        destroy(id(h));
+        assert!(!is_ready(h));
+    }
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

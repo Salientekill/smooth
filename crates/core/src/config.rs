@@ -329,7 +329,11 @@ impl General {
     /// Use the configured name, or the first name from Windows when it is empty.
     pub fn display_name<'a>(&'a self, system: &'a str) -> &'a str {
         let name = self.name.trim();
-        if name.is_empty() { system.split_whitespace().next().unwrap_or("") } else { name }
+        if name.is_empty() {
+            system.split_whitespace().next().unwrap_or("")
+        } else {
+            name
+        }
     }
 }
 impl Default for Look {
@@ -500,12 +504,12 @@ mod tests {
     fn greeting_name_and_visibility_survive_old_and_new_settings() {
         let mut c = Config::parse("[general]\nname = \"  Ana Silva  \"\n");
         assert!(c.general.show_greeting);
-        assert_eq!(c.general.display_name("Marcos Silva"), "Ana Silva");
+        assert_eq!(c.general.display_name("Maria Silva"), "Ana Silva");
         c.general.name.clear();
         c.general.show_greeting = false;
         let c = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(!c.general.show_greeting);
-        assert_eq!(c.general.display_name("Marcos Silva"), "Marcos");
+        assert_eq!(c.general.display_name("Maria Silva"), "Maria");
         assert_eq!(c.general.display_name(""), "");
     }
     #[test]

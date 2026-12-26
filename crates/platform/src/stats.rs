@@ -1,6 +1,6 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
-pub use smooth_core::stats::Process;
 use smooth_core::flow::{Count, Flow};
+pub use smooth_core::stats::Process;
 use smooth_core::stats::{top, Sample};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};

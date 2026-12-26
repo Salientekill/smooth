@@ -1,5 +1,7 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
-use std::collections::HashMap;
+pub use smooth_core::stats::Process;
+use smooth_core::stats::{top, Sample};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -32,13 +34,6 @@ pub struct Stats {
     pub down: f64,
     pub up: f64,
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct Process {
-    pub exe: String,
-    pub cpu: f32,
-    pub memory: u64,
-}
-
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
@@ -49,6 +44,7 @@ pub struct Sampler {
     per_process: HashMap<u32, (u64, u64)>,
     process_total: u64,
     top_at: Option<Instant>,
+    windows: crate::wins::Lister,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -109,15 +105,16 @@ impl Sampler {
         self.top_at = None;
     }
 
-    /// The hungriest programs, processes of one program added together.
+    /// The hungriest apps, including the work done by their helper processes.
     pub fn top(&mut self, n: usize, by_memory: bool) -> Vec<Process> {
         let now = Instant::now();
         // When the widget was closed (e.g. with no stats island on the bar), old deltas are stale.
         if self.top_at.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(5)) {
             self.clear_top();
         }
-        let mut by_exe: HashMap<String, (f32, u64)> = HashMap::new();
+        let mut samples = vec![];
         let mut seen = HashMap::with_capacity(self.per_process.len());
+        let windows: HashSet<_> = self.windows.list().into_iter().map(|w| w.pid).collect();
         let (_, total) = cpu_times();
         let dt = total.saturating_sub(self.process_total).max(1);
         let mut buf = [0u16; 1024];
@@ -135,13 +132,12 @@ impl Sampler {
                     let mut len = buf.len() as u32;
                     let exe = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).map(|_| String::from_utf16_lossy(&buf[..len as usize])).unwrap_or_default();
                     let _ = CloseHandle(p);
-                    let (created, used) = (ft(a), ft(k) + ft(u));
-                    let cpu = process_cpu(self.per_process.get(&pid).copied(), created, used, dt);
-                    seen.insert(pid, (created, used));
+                    let started = ft(a);
+                    let used = ft(k) + ft(u);
+                    let cpu = process_cpu(self.per_process.get(&pid).copied(), started, used, dt);
+                    seen.insert(pid, (started, used));
                     if !exe.is_empty() {
-                        let entry = by_exe.entry(exe).or_insert((0.0, 0));
-                        entry.0 += cpu;
-                        entry.1 += c.PrivateUsage as u64;
+                        samples.push(Sample { pid, parent: e.th32ParentProcessID, started, window: windows.contains(&pid), process: Process { exe, cpu, memory: c.PrivateUsage as u64 } });
                     }
                 }
                 more = Process32NextW(s, &mut e).is_ok();
@@ -151,21 +147,14 @@ impl Sampler {
         self.per_process = seen;
         self.process_total = total;
         self.top_at = Some(now);
-        let mut out: Vec<Process> = by_exe.into_iter().map(|(exe, (cpu, memory))| Process { exe, cpu, memory }).collect();
-        if by_memory {
-            out.sort_by_key(|p| std::cmp::Reverse(p.memory));
-        } else {
-            out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
-        }
-        out.truncate(n);
-        out
+        top(&samples, n, by_memory)
     }
 }
 
 fn process_cpu(old: Option<(u64, u64)>, created: u64, used: u64, dt: u64) -> f32 {
     match old {
         // Ignore a reused PID so a new process does not inherit an old one's CPU delta.
-        Some((old_created, old_used)) if old_created == created && dt > 0 => used.saturating_sub(old_used) as f32 / dt as f32,
+        Some((old_created, old_used)) if created != 0 && old_created == created && dt > 0 => used.saturating_sub(old_used) as f32 / dt as f32,
         _ => 0.0,
     }
 }
@@ -250,6 +239,8 @@ mod tests {
         assert_eq!(process_cpu(None, 10, 50, 100), 0.0);
         assert_eq!(process_cpu(Some((10, 20)), 10, 45, 100), 0.25);
         assert_eq!(process_cpu(Some((10, 20)), 99, 45, 100), 0.0);
+        assert_eq!(process_cpu(Some((0, 20)), 0, 45, 100), 0.0);
+        assert_eq!(process_cpu(Some((10, 20)), 10, 45, 0), 0.0);
         let mut s = Sampler { process_total: 123, top_at: Some(Instant::now()), ..Default::default() };
         s.per_process.insert(42, (10, 20));
         s.clear_top();

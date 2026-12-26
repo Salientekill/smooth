@@ -552,6 +552,5 @@ km/h = km/h
 10 s = 10 s
 20 s = 20 s
 Auto = Auto
-
 Skip API keys and secrets = API-Schlüssel und Geheimnisse auslassen
 Leaves tokens, private keys and secret values out of what you copy = Token, private Schlüssel und geheime Werte vom Zwischenablageverlauf ausschließen

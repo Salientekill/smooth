@@ -551,6 +551,5 @@ km/h = км/ч
 10 s = 10 с
 20 s = 20 с
 Auto = Авто
-
 Skip API keys and secrets = Пропускать ключи API и секреты
 Leaves tokens, private keys and secret values out of what you copy = Исключает токены, закрытые ключи и секретные значения из истории буфера обмена

@@ -107,6 +107,10 @@ impl Sampler {
 
     /// The hungriest apps, including the work done by their helper processes.
     pub fn top(&mut self, n: usize, by_memory: bool) -> Vec<Process> {
+        top(&self.samples(), n, by_memory)
+    }
+
+    fn samples(&mut self) -> Vec<Sample> {
         let now = Instant::now();
         // When the widget was closed (e.g. with no stats island on the bar), old deltas are stale.
         if self.top_at.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(5)) {
@@ -147,8 +151,13 @@ impl Sampler {
         self.per_process = seen;
         self.process_total = total;
         self.top_at = Some(now);
-        top(&samples, n, by_memory)
+        samples
     }
+}
+
+/// Recompute the same grouping used by the resource panel at confirmation time.
+pub fn resource_members(exe: &str) -> Vec<(u32, u64)> {
+    smooth_core::stats::members(&Sampler::default().samples(), exe)
 }
 
 fn process_cpu(old: Option<(u64, u64)>, created: u64, used: u64, dt: u64) -> f32 {

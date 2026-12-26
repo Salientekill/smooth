@@ -152,6 +152,21 @@ impl StashItem {
 /// Does copied text look like an API key, private key, JWT, or explicit secret assignment?
 /// Keeps detection strictly structural so ordinary URLs, commit hashes, UUIDs, and prose stay untouched.
 pub fn looks_secret(text: &str) -> bool {
+    if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
+        return true;
+    }
+    // Inspect individual lines and tokens in pasted configuration or logs too.
+    text.lines().any(|line| {
+        let line = line.trim();
+        secret_line(line)
+            || line.split_whitespace().any(|word| {
+                let word = word.trim_matches(['"', '\'', '`', ',', ';', '(', ')', '[', ']', '{', '}']);
+                is_secret_token(word)
+            })
+    })
+}
+
+fn secret_line(text: &str) -> bool {
     let t = text.trim();
     if t.len() < 16 || t.len() > 16_384 {
         return false;
@@ -169,8 +184,8 @@ pub fn looks_secret(text: &str) -> bool {
     if !t.contains('\n') && !t.contains('\r') {
         let line = t.strip_prefix("export ").unwrap_or(t).trim();
         if let Some((k, v)) = line.split_once('=').or_else(|| line.split_once(':')) {
-            let key = k.trim().to_ascii_uppercase();
-            let val = v.trim().trim_matches(['"', '\'', '`']);
+            let key = k.trim().trim_matches(['"', '\'', '`']).to_ascii_uppercase();
+            let val = v.trim().trim_end_matches(',').trim().trim_matches(['"', '\'', '`']);
             let key_ok = !key.is_empty()
                 && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
                 && ["SECRET", "API_KEY", "APIKEY", "ACCESS_TOKEN", "AUTH_TOKEN", "PRIVATE_KEY", "PASSWORD", "PASSWD", "CLIENT_SECRET", "REFRESH_TOKEN"].iter().any(|p| key.contains(p));
@@ -366,6 +381,15 @@ fn images(v: &[StashItem]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_secrets_in_long_and_multiline_copies() {
+        let token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+        assert!(looks_secret(&format!("notes\n{}\n{token}\nend", "x".repeat(20_000))));
+        assert!(looks_secret("settings\nOPENAI_API_KEY=real_key_value_123456\nother"));
+        assert!(looks_secret("{\n\"api_key\": \"real_key_value_123456\",\n}"));
+        assert!(!looks_secret("notes\nAPI_KEY=placeholder\nordinary text"));
+    }
     #[test]
     fn one_flight_per_capture_not_one_per_clipboard_message() {
         let mut offers = ShotOffers::default();

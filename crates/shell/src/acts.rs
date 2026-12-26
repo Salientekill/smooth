@@ -125,7 +125,7 @@ impl App {
                 }
             }
             Act::EndProgram(exe) => {
-                if !wins::end_program(&exe) {
+                if !wins::end_members(&smooth_platform::stats::resource_members(&exe)) {
                     self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
                 }
             }

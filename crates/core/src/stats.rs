@@ -57,6 +57,12 @@ fn owner<'a>(sample: &'a Sample, all: &HashMap<u32, &'a Sample>) -> &'a Sample {
     }
 }
 
+/// Return the identities contributing to the same row as `exe`.
+pub fn members(samples: &[Sample], exe: &str) -> Vec<(u32, u64)> {
+    let all: HashMap<_, _> = samples.iter().map(|s| (s.pid, s)).collect();
+    samples.iter().filter(|s| owner(s, &all).process.exe.to_lowercase() == exe.to_lowercase()).map(|s| (s.pid, s.started)).collect()
+}
+
 /// Count each process once, under its parent app, then combine instances of the same app.
 pub fn top(samples: &[Sample], n: usize, by_memory: bool) -> Vec<Process> {
     let all: HashMap<_, _> = samples.iter().map(|s| (s.pid, s)).collect();
@@ -82,6 +88,17 @@ mod tests {
 
     fn sample(pid: u32, parent: u32, exe: &str, cpu: f32, memory: u64) -> Sample {
         Sample { pid, parent, started: pid as u64, window: false, process: Process { exe: exe.into(), cpu, memory } }
+    }
+
+    #[test]
+    fn ending_a_row_includes_only_its_group() {
+        let mut app = sample(10, 0, "app.exe", 0.0, 10);
+        app.window = true;
+        let mut other = sample(30, 10, "other.exe", 0.0, 10);
+        other.window = true;
+        let samples = [app, sample(20, 10, "helper.exe", 0.0, 10), other];
+        assert_eq!(members(&samples, "APP.EXE"), vec![(10, 10), (20, 20)]);
+        assert_eq!(members(&samples, "other.exe"), vec![(30, 30)]);
     }
 
     #[test]

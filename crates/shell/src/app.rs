@@ -10,6 +10,7 @@ use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::bubble::{Bubble, Level};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
@@ -231,7 +232,7 @@ pub struct App {
     pub flight: Option<crate::clips::Flight>,
     pub shots: smooth_core::stash::ShotOffers,
     /// What Windows shows the volume in, and whether the pill does it instead.
-    bubble: (isize, smooth_core::bubble::Bubble),
+    bubble: (isize, Bubble),
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
     /// What is being dragged into another program.
@@ -404,46 +405,51 @@ impl App {
     }
 
     pub fn main_loop(&mut self) {
-        while !self.quit {
-            let next = self.settle();
-            // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
-            // other way, however similar, leaves its changes lying around until something else happens.
-            unsafe {
-                let mut m = MSG::default();
-                let due = next.is_some_and(|t| t <= Instant::now());
-                if !due {
-                    let ms = next.map_or(60_000, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as u32 + 1);
-                    SetTimer(Some(util::hwnd(self.host)), 1, ms, None);
-                    if !GetMessageW(&mut m, None, 0, 0).as_bool() {
-                        self.quit = true;
+        loop {
+            while !self.quit {
+                let next = self.settle();
+                // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
+                // other way, however similar, leaves its changes lying around until something else happens.
+                unsafe {
+                    let mut m = MSG::default();
+                    let due = next.is_some_and(|t| t <= Instant::now());
+                    if !due {
+                        let ms = next.map_or(60_000, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as u32 + 1);
+                        SetTimer(Some(util::hwnd(self.host)), 1, ms, None);
+                        if !GetMessageW(&mut m, None, 0, 0).as_bool() {
+                            self.quit = true;
+                        }
+                        // Without this the key that wakes us up types nothing.
+                        let _ = TranslateMessage(&m);
+                        DispatchMessageW(&m);
                     }
-                    // Without this the key that wakes us up types nothing.
-                    let _ = TranslateMessage(&m);
-                    DispatchMessageW(&m);
-                }
-                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                    if m.message == WM_QUIT {
-                        self.quit = true;
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        if m.message == WM_QUIT {
+                            self.quit = true;
+                        }
+                        let _ = TranslateMessage(&m);
+                        DispatchMessageW(&m);
                     }
-                    let _ = TranslateMessage(&m);
-                    DispatchMessageW(&m);
+                }
+                while let Some(e) = win::next() {
+                    self.event(e);
+                }
+                self.link.awake();
+                while let Ok(m) = self.rx.try_recv() {
+                    self.message(m);
+                }
+                let now = Instant::now();
+                let due: Vec<Tick> = self.timers.iter().filter(|t| t.1 <= now).map(|t| t.0).collect();
+                for t in due {
+                    self.cancel(t);
+                    self.tick(t);
                 }
             }
-            while let Some(e) = win::next() {
-                self.event(e);
+            if self.leave() {
+                break;
             }
-            self.link.awake();
-            while let Ok(m) = self.rx.try_recv() {
-                self.message(m);
-            }
-            let now = Instant::now();
-            let due: Vec<Tick> = self.timers.iter().filter(|t| t.1 <= now).map(|t| t.0).collect();
-            for t in due {
-                self.cancel(t);
-                self.tick(t);
-            }
+            self.quit = false;
         }
-        self.leave();
     }
 
     /// Repaint what changed and find out when something happens next.
@@ -523,7 +529,7 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = widget.is_some_and(|i| measured(&i)) || bar && (self.st.cfg.bar.temperature || self.st.cfg.bar.order.iter().any(measured));
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -551,7 +557,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.level.map(|l| l.1), self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -596,6 +602,7 @@ impl App {
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
+                    temperature: bar && self.st.cfg.bar.temperature,
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     top: match widget {
@@ -800,6 +807,15 @@ impl App {
                 self.after(Tick::Display, 400);
             }
             Ev::Display => self.after(Tick::Display, 400),
+            Ev::Light(v) => {
+                self.st.light = v;
+                if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
+                    let _ = self.to.light.send(power::Cmd::Refresh);
+                }
+                if let Some(what) = self.bubble.1.changed(Level::Brightness, Instant::now()) {
+                    self.instead_of_bubble(what);
+                }
+            }
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
@@ -1003,8 +1019,8 @@ impl App {
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
                     st.sound = s;
                     self.dirty |= topic::SOUND;
-                    if turned && self.bubble.1.volume(Instant::now()) {
-                        self.instead_of_bubble();
+                    if let Some(what) = turned.then(|| self.bubble.1.changed(Level::Volume, Instant::now())).flatten() {
+                        self.instead_of_bubble(what);
                     }
                 }
             }
@@ -1033,18 +1049,24 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::NotSaved(p) => self.not_saved(&p),
+            Msg::Ended(exe, ok) => {
+                if !ok {
+                    self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
+                }
+            }
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
                 if self.game {
                     self.after(Tick::Windows, 40);
                 }
+                self.after(Tick::Look, 60);
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
-                if self.bubble.1.window(Instant::now()) {
-                    self.instead_of_bubble();
+                if let Some(what) = self.bubble.1.window(Instant::now()) {
+                    self.instead_of_bubble(what);
                 }
             }
             Msg::Windows(wins::Change::Taskbar) => {
@@ -1354,12 +1376,12 @@ impl App {
         self.look_around();
     }
 
-    /// Something other than the keys has changed the volume, and Windows is about to say so.
-    fn instead_of_bubble(&mut self) {
+    /// Something other than our keys has changed the volume or the brightness, and Windows is about to say so.
+    fn instead_of_bubble(&mut self, what: Level) {
         // Whoever leaves the volume keys to Windows wants its bubble, and in a game nothing of ours is in the way.
         if keys::VOLUME.load(Relaxed) && !self.game {
             wins::hide_bubble(self.bubble.0);
-            self.volume_shown();
+            self.level_shown(what);
         }
     }
     fn take_keys(&self) {
@@ -1532,7 +1554,7 @@ impl App {
             } else {
                 self.take_over();
             }
-            for s in &self.screens {
+            for s in &mut self.screens {
                 s.vanish(game);
             }
             self.dirty |= topic::CLOCK;
@@ -1592,14 +1614,14 @@ impl App {
             }
         }
     }
-    /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
+    /// Has the pill something to say that is worth coming out for? Over a video only the volume and the brightness are.
     fn news(&self, full: bool) -> bool {
         let (st, now) = (&self.st, Instant::now());
         let secs = Duration::from_secs(st.cfg.alerts.seconds as u64);
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.level.is_some_and(|l| l.1 > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1671,6 +1693,9 @@ impl App {
     pub fn screen(&self, id: isize) -> Option<&Overlay> {
         self.screens.iter().find(|s| s.m.id == id)
     }
+    fn screen_mut(&mut self, id: isize) -> Option<&mut Overlay> {
+        self.screens.iter_mut().find(|s| s.m.id == id)
+    }
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
@@ -1701,7 +1726,7 @@ impl App {
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
         if self.game && matches!(what, What::Start | What::Switcher) {
-            if let Some(screen) = self.screen(monitor) {
+            if let Some(screen) = self.screen_mut(monitor) {
                 screen.vanish(false);
             }
         }
@@ -1723,7 +1748,10 @@ impl App {
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
         if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
-            if let Some(h) = self.screen(monitor).map(|s| s.input) {
+            if let Some(h) = self.screen_mut(monitor).map(|s| {
+                s.show_input();
+                s.input
+            }) {
                 let front = wins::foreground();
                 if front != h {
                     if !self.screens.iter().any(|s| s.input == front) {
@@ -1832,7 +1860,7 @@ impl App {
         }
         self.before = 0;
         if self.game {
-            if let Some(screen) = self.screen(p.monitor) {
+            if let Some(screen) = self.screen_mut(p.monitor) {
                 screen.vanish(true);
             }
         }
@@ -2286,17 +2314,39 @@ impl App {
         self.after(Tick::Save, 30_000);
     }
     /// Save, and wait for the disk: the program or the computer may be gone in a moment.
-    pub fn save_now(&mut self) {
+    pub fn save_now(&mut self) -> bool {
         self.save();
-        self.writer.finish();
+        match self.writer.finish() {
+            Ok(()) => !(self.unsaved.config || self.unsaved.todos || self.unsaved.own || self.unsaved.stash || self.unsaved.screen),
+            Err(paths) => {
+                for path in paths {
+                    self.not_saved(&path);
+                }
+                false
+            }
+        }
     }
 
     pub fn quit(&mut self) {
         self.quit = true;
     }
-    fn leave(&mut self) {
+    fn leave(&mut self) -> bool {
         self.screen_time();
-        self.save_now();
+        while !self.save_now() {
+            let answer = unsafe {
+                MessageBoxW(
+                    None,
+                    &windows::core::HSTRING::from(tr("Some changes could not be saved. Retry? Choose No to exit without saving.")),
+                    &windows::core::HSTRING::from("Smooth"),
+                    MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND,
+                )
+            };
+            match answer {
+                IDYES => continue,
+                IDNO => break,
+                _ => return false,
+            }
+        }
         audio::stop_listening();
         keys::stop();
         tray::stop();
@@ -2304,6 +2354,7 @@ impl App {
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }
+        true
     }
 
     // For the parts of the program that live in other files.

@@ -59,6 +59,8 @@ pub enum Msg {
     Taken(bool),
     /// A file that could not be written.
     NotSaved(PathBuf),
+    /// Result of ending the app instances the user confirmed.
+    Ended(String, bool),
     Icon(String, Option<Pixels>),
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
@@ -215,6 +217,7 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 
 #[derive(Clone, Copy)]
 pub struct StatsAsk {
+    pub temperature: bool,
     pub disks: bool,
     pub disk_activity: bool,
     pub top: Option<bool>,
@@ -230,7 +233,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
             }
-            let now = s.sample(ask.disks, ask.disk_activity);
+            let now = s.sample(ask.disks, ask.disk_activity, ask.temperature);
             let list = match ask.top {
                 Some(m) => Some(s.top(6, m)),
                 None => {
@@ -411,13 +414,6 @@ pub struct Found {
     pub own: Vec<usize>,
 }
 
-/// Where T3 Code keeps the state of its providers, one file for each.
-fn t3_files() -> Option<Vec<PathBuf>> {
-    let dir = std::fs::read_dir(os::agents::root()?.join("caches")).ok()?;
-    let mut v: Vec<_> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
-    v.sort();
-    Some(v)
-}
 pub fn agents(link: &Link) {
     let link = link.clone();
     thread("agents", move || {
@@ -442,8 +438,8 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         if let Some(home) = &home {
             all.extend(codex(home.join("sessions"), codex_since));
         }
-        let files = t3_files();
-        let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
+        let files = os::agents::limits(cfg.t3);
+        let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|t| usage::t3(t)).collect();
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
@@ -519,7 +515,7 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     let days = newest(&root).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m).into_iter().take(4));
     let mut files: Vec<_> = days.take(6).flat_map(|d| newest(&d)).filter_map(|f| Some((age(&f)?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files.truncate(5);
+    // A stale file modification time must not exclude a more recent event.
     usage::newest_codex(&files, since, |f| {
         // The limits are repeated all the time, so the end of the file is enough.
         let mut f = std::fs::File::open(f).ok()?;

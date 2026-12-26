@@ -340,9 +340,9 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         ui.right(&when, t.cut_right(long), 12.0, 400, c.faint);
         ui.text(&window_name(&w), t, 13.0, 400, c.dim);
         let bar = rect(l.x, l.y + 5.0, l.w, 7.0);
-        ui.p.fill(bar, 3.5, load_track(&c, v));
+        ui.p.fill(bar, 3.5, st.cfg.ai.service_color(&p.maker).map_or_else(|| load_track(&c, v), |col| col.alpha(0.25)));
         if shown > 0.0 {
-            ui.p.fill(rect(bar.x, bar.y, (bar.w * shown.min(1.0)).max(7.0), 7.0), 3.5, load_color(&c, v));
+            ui.p.fill(rect(bar.x, bar.y, (bar.w * shown.min(1.0)).max(7.0), 7.0), 3.5, st.cfg.ai.service_color(&p.maker).unwrap_or_else(|| load_color(&c, v)));
         }
         // Where an even pace would be by now.
         if let Some(g) = w.gone(now) {

@@ -1,10 +1,51 @@
 //! Things the user keeps: to-dos, own events, screen time. Plain JSON files, written atomically.
 use crate::date::Date;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, SendError, Sender};
+use std::sync::{Mutex, OnceLock};
+
+static FILE_ID: AtomicU64 = AtomicU64::new(0);
+static UNREADABLE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn unreadable() -> &'static Mutex<HashSet<PathBuf>> {
+    UNREADABLE.get_or_init(Default::default)
+}
+
+/// Reserve a new file beside the destination without clobbering another writer.
+fn reserve(path: &Path, extension: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    loop {
+        let id = FILE_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_extension(format!("{}.{extension}.{id}", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Keep a copy of invalid content without replacing an earlier backup.
+fn keep_bad(path: &Path) {
+    let Ok(mut source) = std::fs::File::open(path) else { return };
+    let first = path.with_extension("bad");
+    let target = match std::fs::OpenOptions::new().write(true).create_new(true).open(&first) {
+        Ok(file) => (first, file),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match reserve(path, "bad") {
+            Ok(pair) => pair,
+            Err(_) => return,
+        },
+        Err(_) => return,
+    };
+    let (name, mut file) = target;
+    if std::io::copy(&mut source, &mut file).and_then(|_| file.sync_all()).is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(name);
+    }
+}
 
 /// The text of a file, or `None` if there is no such file. What the program cannot read it would
 /// replace with the next save, so a file that is busy is tried again, and one that is not proper
@@ -14,21 +55,26 @@ pub fn read(path: &Path) -> Option<String> {
         std::thread::sleep(std::time::Duration::from_millis(wait));
         match std::fs::read(path) {
             Ok(b) => {
+                unreadable().lock().unwrap().remove(path);
                 if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
                     // What Notepad calls Unicode.
                     return Some(String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()));
                 }
                 let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&b);
                 if std::str::from_utf8(b).is_err() {
-                    let _ = std::fs::copy(path, path.with_extension("bad"));
+                    keep_bad(path);
                 }
                 return Some(String::from_utf8_lossy(b).into_owned());
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                unreadable().lock().unwrap().remove(path);
+                return None;
+            }
             Err(_) => {}
         }
     }
-    let _ = std::fs::rename(path, path.with_extension("bad"));
+    // An inaccessible file may still be valid. Leave it untouched.
+    unreadable().lock().unwrap().insert(path.to_path_buf());
     None
 }
 
@@ -36,7 +82,7 @@ pub fn read(path: &Path) -> Option<String> {
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
     let Some(text) = read(path) else { return T::default() };
     serde_json::from_str(&text).unwrap_or_else(|_| {
-        let _ = std::fs::rename(path, path.with_extension("bad"));
+        keep_bad(path);
         T::default()
     })
 }
@@ -46,16 +92,29 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if unreadable().lock().unwrap().contains(path) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Reload the unreadable file before saving"));
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(bytes)?;
-    // Or a power cut could leave the new name with nothing behind it.
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)
+    // Do not replace an existing file that could not be read during startup.
+    match std::fs::File::open(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let (tmp, mut file) = reserve(path, "tmp")?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
 }
 
 /// Writes files one after the other on a thread of its own, so that nothing on the screen waits for the disk.
@@ -63,7 +122,7 @@ pub struct Writer(Sender<Job>);
 enum Job {
     Write(PathBuf, Vec<u8>),
     /// Says when everything before it is done.
-    Done(Sender<()>),
+    Done(Sender<Vec<PathBuf>>),
 }
 impl Writer {
     /// `failed` hears, on that thread, which file could not be written.
@@ -71,14 +130,18 @@ impl Writer {
         let (to, jobs) = channel();
         // Without the thread `write` does it by itself.
         let _ = std::thread::Builder::new().name("writer".into()).spawn(move || {
+            let mut errors = HashSet::new();
             for job in jobs {
                 match job {
                     Job::Write(path, bytes) => {
                         if write_atomic(&path, &bytes).is_err() {
+                            errors.insert(path.clone());
                             failed(&path);
+                        } else {
+                            errors.remove(&path);
                         }
                     }
-                    Job::Done(to) => drop(to.send(())),
+                    Job::Done(to) => drop(to.send(errors.iter().cloned().collect())),
                 }
             }
         });
@@ -95,17 +158,22 @@ impl Writer {
         self.write(path, serde_json::to_vec_pretty(value)?)
     }
     /// Wait until everything is written. For the end of the program.
-    pub fn finish(&self) {
+    pub fn finish(&self) -> Result<(), Vec<PathBuf>> {
         let (to, done) = channel();
         if self.0.send(Job::Done(to)).is_ok() {
-            let _ = done.recv();
+            return match done.recv() {
+                Ok(paths) if paths.is_empty() => Ok(()),
+                Ok(paths) => Err(paths),
+                Err(_) => Err(Vec::new()),
+            };
         }
+        Err(Vec::new())
     }
 }
 impl Drop for Writer {
     /// Also after a panic nothing that was to be written is lost.
     fn drop(&mut self) {
-        self.finish();
+        let _ = self.finish();
     }
 }
 
@@ -179,6 +247,53 @@ pub fn forget(dir: &Path) {
 mod tests {
     use super::*;
     #[test]
+    fn simultaneous_files_with_the_same_stem_do_not_share_a_temporary() {
+        let dir = std::env::temp_dir().join(format!("smooth-atomic-{}", std::process::id()));
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut threads = Vec::new();
+        for extension in ["json", "toml"] {
+            let (dir, gate) = (dir.clone(), gate.clone());
+            threads.push(std::thread::spawn(move || {
+                let mut errors = Vec::new();
+                for _ in 0..12 {
+                    gate.wait();
+                    let result = write_atomic(&dir.join(format!("same.{extension}")), extension.as_bytes());
+                    gate.wait();
+                    if let Err(error) = result {
+                        errors.push(error);
+                    }
+                }
+                errors
+            }));
+        }
+        for thread in threads {
+            assert!(thread.join().unwrap().is_empty());
+        }
+        assert_eq!(std::fs::read(dir.join("same.json")).unwrap(), b"json");
+        assert_eq!(std::fs::read(dir.join("same.toml")).unwrap(), b"toml");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn inaccessible_files_are_neither_moved_nor_overwritten() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("smooth-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.json");
+        std::fs::write(&path, b"valid").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(4).open(&path).unwrap();
+        assert!(read(&path).is_none());
+        assert!(path.exists() && !path.with_extension("bad").exists());
+        assert!(write_atomic(&path, b"replacement").is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), b"valid");
+        assert!(write_atomic(&path, b"replacement").is_err());
+        assert_eq!(read(&path).as_deref(), Some("valid"));
+        write_atomic(&path, b"replacement").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
     fn the_last_of_many_writes_stays() {
         let dir = std::env::temp_dir().join(format!("smooth-writer-{}", std::process::id()));
         let (to, failed) = channel();
@@ -187,14 +302,14 @@ mod tests {
             w.save(dir.join("a.json"), &n).unwrap();
         }
         w.write(dir.join("b.txt"), b"b".to_vec()).unwrap();
-        w.finish();
+        w.finish().unwrap();
         assert_eq!(load::<i32>(&dir.join("a.json")), 19);
         assert_eq!(read(&dir.join("b.txt")).as_deref(), Some("b"));
         assert!(failed.try_recv().is_err());
         // A file cannot be the folder of another.
         let bad = dir.join("b.txt").join("c.json");
         w.save(bad.clone(), &1).unwrap();
-        w.finish();
+        assert_eq!(w.finish(), Err(vec![bad.clone()]));
         assert_eq!(failed.try_recv(), Ok(bad));
         // Going away waits too.
         w.save(dir.join("a.json"), &7).unwrap();

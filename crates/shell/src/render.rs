@@ -5,6 +5,7 @@ use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::bubble::Level;
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
@@ -225,7 +226,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
-                    "volume" => st.volume_until = Some(soon),
+                    "volume" => st.level = Some((Level::Volume, soon)),
+                    "brightness" => (st.level, st.light) = (Some((Level::Brightness, soon)), 0.6),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }
@@ -591,7 +593,11 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
-    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
+    let wifi = |s: &str, signal, secure, known, connected| {
+        let mut wifi = os::net::Wifi::from_ssid(s);
+        (wifi.signal, wifi.secure, wifi.known, wifi.connected) = (signal, secure, known, connected);
+        wifi
+    };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
     st.net = os::net::Net {
         online: true,
@@ -613,7 +619,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    st.stats = os::stats::Stats {
+        temperature: Some(os::thermal::Reading { celsius: 48.0, source: os::thermal::Source::Cpu }),
+        cpu: 0.41,
+        mem_used: 27 * GB,
+        mem_total: 32 * GB,
+        disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)],
+        down: 1.4e6,
+        up: 9.2e4,
+    };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]

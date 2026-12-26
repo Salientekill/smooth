@@ -4,12 +4,14 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
+use smooth_core::bubble::Level;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
+use smooth_platform as os;
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
@@ -283,6 +285,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     s.detail = detail;
                 }
             };
+            if st.cfg.bar.temperature {
+                let (value, source) = match st.stats.temperature {
+                    Some(r) => (
+                        format!("{}{:.0}°C", if r.source == os::thermal::Source::WindowsZone { "~" } else { "" }, r.celsius),
+                        match r.source {
+                            os::thermal::Source::Cpu => tr("Processor"),
+                            os::thermal::Source::WindowsZone => tr("Windows thermal zone"),
+                        },
+                    ),
+                    None => ("—°C".to_owned(), tr("Not available")),
+                };
+                chunk(f, tr("Temperature"), source.to_owned(), Act::Open(What::Settings(Page::Bar)), &mut |f| {
+                    f.text(&value, 13.0, 600, c.dim);
+                });
+            }
             if let Some(w) = &st.weather {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
@@ -376,12 +393,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let mut any = false;
             let cfg = &st.cfg.ai;
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
-                // One small thing, quiet until a limit is nearly used up. The rest is a click away.
                 f.x = (f.h - 24.0) / 2.0;
                 f.add(24.0, |ui, r| {
-                    for (i, (_, w)) in on_bar(st).take(3).enumerate() {
+                    for (i, (p, w)) in on_bar(st).take(3).enumerate() {
                         let v = w.used / 100.0;
-                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
+                        ui.p.ring(
+                            r.cx(),
+                            r.cy(),
+                            10.6 - 3.7 * i as f32,
+                            2.3,
+                            cfg.shown(v),
+                            cfg.service_color(&p.maker).unwrap_or_else(|| load_color(&c, v)),
+                            cfg.service_color(&p.maker).map_or_else(|| load_track(&c, v), |col| col.alpha(0.25)),
+                        );
                     }
                 });
                 f.x += (f.h - 24.0) / 2.0;
@@ -392,7 +416,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let shown = cfg.shown(v);
                 f.gap(if any { 12.0 } else { 0.0 });
                 any = true;
-                f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, shown, load_color(&c, v), load_track(&c, v)));
+                f.add(20.0, |ui, r| {
+                    ui.p.ring(
+                        r.cx(),
+                        r.cy(),
+                        8.5,
+                        3.0,
+                        shown,
+                        cfg.service_color(&p.maker).unwrap_or_else(|| load_color(&c, v)),
+                        cfg.service_color(&p.maker).map_or_else(|| load_track(&c, v), |col| col.alpha(0.25)),
+                    )
+                });
                 f.gap(7.0);
                 if cfg.detail == Detail::Names {
                     f.text(&p.name, 12.5, 400, c.dim);
@@ -710,10 +744,13 @@ fn pill(f: &mut Flow, st: &State) {
             f.icon(if k.copied { g::CHECK } else { g::COPY }, 14.0, if k.copied { c.good } else { c.dim });
             f.gap(18.0);
         }
-        Pill::Volume => {
-            let v = if st.sound.muted { 0.0 } else { st.sound.volume };
+        Pill::Level(what) => {
+            let (icon, v) = match what {
+                Level::Volume => (volume_glyph(st), if st.sound.muted { 0.0 } else { st.sound.volume }),
+                Level::Brightness => (g::SUN, st.light),
+            };
             f.gap(16.0);
-            f.icon(volume_glyph(st), 16.0, c.text);
+            f.icon(icon, 16.0, c.text);
             f.gap(12.0);
             f.add(130.0, |ui, r| {
                 let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);

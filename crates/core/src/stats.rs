@@ -37,38 +37,49 @@ fn launcher(exe: &str) -> bool {
     )
 }
 
-fn owner<'a>(sample: &'a Sample, all: &HashMap<u32, &'a Sample>) -> &'a Sample {
+fn owner<'a>(sample: &'a Sample, all: &HashMap<u32, &'a Sample>, cache: &mut HashMap<u32, &'a Sample>) -> &'a Sample {
     let mut current = sample;
     let mut visited = HashSet::new();
-    loop {
+    let mut path = Vec::new();
+    let owner = loop {
+        if let Some(owner) = cache.get(&current.pid) {
+            break *owner;
+        }
         if !visited.insert(current.pid) {
             return sample;
         }
+        path.push(current.pid);
         // A separate app window is a boundary, even when a launcher such as Steam started it.
         if current.window || launcher(&current.process.exe) {
-            return current;
+            break current;
         }
-        let Some(parent) = all.get(&current.parent) else { return current };
+        let Some(parent) = all.get(&current.parent) else { break current };
         // An exited parent's PID may now belong to an unrelated, newer process.
         if current.started == 0 || parent.started == 0 || parent.started > current.started || launcher(&parent.process.exe) {
-            return current;
+            break current;
         }
         current = parent;
+    };
+    for pid in path {
+        cache.insert(pid, owner);
     }
+    owner
 }
 
-/// Return the identities contributing to the same row as `exe`.
+/// Only exact executable matches may be ended. Resource attribution also includes
+/// descendants, which can be independent jobs started by a terminal or editor.
 pub fn members(samples: &[Sample], exe: &str) -> Vec<(u32, u64)> {
-    let all: HashMap<_, _> = samples.iter().map(|s| (s.pid, s)).collect();
-    samples.iter().filter(|s| owner(s, &all).process.exe.to_lowercase() == exe.to_lowercase()).map(|s| (s.pid, s.started)).collect()
+    let exe = exe.to_lowercase();
+    samples.iter().filter(|s| s.process.exe.to_lowercase() == exe).map(|s| (s.pid, s.started)).collect()
 }
 
 /// Count each process once, under its parent app, then combine instances of the same app.
 pub fn top(samples: &[Sample], n: usize, by_memory: bool) -> Vec<Process> {
     let all: HashMap<_, _> = samples.iter().map(|s| (s.pid, s)).collect();
+    let mut owners = HashMap::with_capacity(samples.len());
     let mut grouped: HashMap<String, Process> = HashMap::new();
     for sample in samples {
-        let exe = &owner(sample, &all).process.exe;
+        let exe = &owner(sample, &all, &mut owners).process.exe;
         let app = grouped.entry(exe.to_lowercase()).or_insert_with(|| Process { exe: exe.clone(), cpu: 0.0, memory: 0 });
         app.cpu += sample.process.cpu;
         app.memory += sample.process.memory;
@@ -97,8 +108,18 @@ mod tests {
         let mut other = sample(30, 10, "other.exe", 0.0, 10);
         other.window = true;
         let samples = [app, sample(20, 10, "helper.exe", 0.0, 10), other];
-        assert_eq!(members(&samples, "APP.EXE"), vec![(10, 10), (20, 20)]);
+        assert_eq!(members(&samples, "APP.EXE"), vec![(10, 10)]);
         assert_eq!(members(&samples, "other.exe"), vec![(30, 30)]);
+    }
+
+    #[test]
+    fn ending_a_terminal_does_not_end_its_independent_jobs() {
+        let mut terminal = sample(10, 0, "terminal.exe", 0.0, 10);
+        terminal.window = true;
+        let samples = [terminal, sample(20, 10, "backup.exe", 0.5, 20)];
+        assert_eq!(top(&samples, 1, true)[0].exe, "terminal.exe");
+        assert_eq!(members(&samples, "terminal.exe"), vec![(10, 10)]);
+        assert_eq!(members(&samples, "backup.exe"), vec![(20, 20)]);
     }
 
     #[test]

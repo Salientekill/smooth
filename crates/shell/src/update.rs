@@ -117,7 +117,8 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
     let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
     swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
     let mut c = Command::new(&old);
-    c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
+    let identity = format!("{}@{}", r.version, guard::current_started().unwrap_or(0));
+    c.args(["--handover", &std::process::id().to_string(), &identity]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
         let _ = std::fs::rename(exe, &new);
         let _ = std::fs::rename(&old, exe);
@@ -159,8 +160,12 @@ fn wait(p: &mut Child, time: Duration) -> Option<bool> {
 /// The old program, started under its new name: wait for the running copy to end, start the new one,
 /// and take its place again if it ends badly or never gets anywhere.
 pub fn hand_over(pid: u32, version: &str, args: &[String]) {
-    if !guard::ended(pid, Duration::from_secs(20)) {
-        smooth_platform::wins::end(pid);
+    let (version, started) = version.split_once('@').map_or((version, None), |(v, t)| (v, t.parse::<u64>().ok()));
+    if let Some(started) = started {
+        guard::wait_or_end(pid, started, Duration::from_secs(20));
+    } else {
+        // Older handover requests do not carry an identity. Never force-end them.
+        guard::ended(pid, Duration::from_secs(20));
     }
     let me = exe();
     // smooth.old.exe → smooth.exe

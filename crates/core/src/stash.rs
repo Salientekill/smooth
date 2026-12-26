@@ -185,11 +185,13 @@ fn secret_line(text: &str) -> bool {
         let line = t.strip_prefix("export ").unwrap_or(t).trim();
         if let Some((k, v)) = line.split_once('=').or_else(|| line.split_once(':')) {
             let key = k.trim().trim_matches(['"', '\'', '`']).to_ascii_uppercase();
-            let val = v.trim().trim_end_matches(',').trim().trim_matches(['"', '\'', '`']);
+            let raw = v.trim().trim_end_matches(',').trim();
+            let quoted = raw.len() >= 2 && ((raw.starts_with('"') && raw.ends_with('"')) || (raw.starts_with('\'') && raw.ends_with('\'')));
+            let val = raw.trim_matches(['"', '\'', '`']);
             let key_ok = !key.is_empty()
                 && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
                 && ["SECRET", "API_KEY", "APIKEY", "ACCESS_TOKEN", "AUTH_TOKEN", "PRIVATE_KEY", "PASSWORD", "PASSWD", "CLIENT_SECRET", "REFRESH_TOKEN"].iter().any(|p| key.contains(p));
-            if key_ok && val.len() >= 8 && !val.contains(char::is_whitespace) && !is_placeholder(val) {
+            if key_ok && val.len() >= 8 && (quoted || !val.contains(char::is_whitespace)) && !is_placeholder(val) {
                 return true;
             }
         }
@@ -388,6 +390,7 @@ mod tests {
         assert!(looks_secret(&format!("notes\n{}\n{token}\nend", "x".repeat(20_000))));
         assert!(looks_secret("settings\nOPENAI_API_KEY=real_key_value_123456\nother"));
         assert!(looks_secret("{\n\"api_key\": \"real_key_value_123456\",\n}"));
+        assert!(looks_secret("password = \"sample passphrase words\""));
         assert!(!looks_secret("notes\nAPI_KEY=placeholder\nordinary text"));
     }
     #[test]

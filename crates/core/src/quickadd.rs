@@ -617,7 +617,7 @@ mod tests {
             ("ja", "今日中に返事", "今日中に返事", 0, None),
         ];
         let wrong = all.iter().filter_map(|(code, text, title, ahead, time)| {
-            let e = read(&say(&["en", code]), text, t, t)?;
+            let Some(e) = read(&say(&["en", code]), text, t, t) else { return Some(format!("{code}: {text} -> no entry")) };
             let got = (e.title.as_str(), e.day.days() - t.days(), e.minutes);
             (got != (*title, *ahead, *time)).then(|| format!("{code}: {text} -> {got:?}"))
         });
@@ -712,7 +712,7 @@ mod tests {
             ("zh-tw", "2028年1月5日 看牙醫", "看牙醫", "2028-01-05", None),
         ];
         let wrong = all.iter().filter_map(|(code, text, title, day, time)| {
-            let e = read(&say(&["en", code]), text, t, t)?;
+            let Some(e) = read(&say(&["en", code]), text, t, t) else { return Some(format!("{code}: {text} -> no entry")) };
             let got = (e.title.as_str(), e.day.key(), e.minutes);
             (got != (*title, day.to_string(), *time)).then(|| format!("{code}: {text} -> {got:?}"))
         });

@@ -14,6 +14,8 @@ use windows::Win32::NetworkManagement::WiFi::*;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Wifi {
     pub ssid: String,
+    /// The SSID is a byte sequence and need not be UTF-8.
+    bytes: Vec<u8>,
     /// 0–100.
     pub signal: u32,
     pub secure: bool,
@@ -21,6 +23,14 @@ pub struct Wifi {
     pub connected: bool,
     /// What Windows calls it; not always the name of the network.
     pub profile: String,
+}
+impl Wifi {
+    pub fn from_ssid(ssid: &str) -> Self {
+        Self { ssid: ssid.to_owned(), bytes: ssid.as_bytes().to_vec(), ..Default::default() }
+    }
+    pub fn id(&self) -> String {
+        self.bytes.iter().map(|b| format!("{b:02X}")).collect()
+    }
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Bluetooth {
@@ -59,7 +69,7 @@ pub enum Cmd {
     BluetoothPower(bool),
     Connect(String, Option<String>),
     /// See whether joining this network has worked; so many looks are left, and whether to forget on failure.
-    Check(String, u8, bool),
+    Check(String, u8, Option<String>),
     Disconnect,
 }
 
@@ -127,19 +137,21 @@ impl Wlan {
             let mut out: Vec<Entry> = vec![];
             for n in std::slice::from_raw_parts((*l).Network.as_ptr(), (*l).dwNumberOfItems as usize) {
                 let s = &n.dot11Ssid;
-                let ssid = String::from_utf8_lossy(&s.ucSSID[..(s.uSSIDLength as usize).min(32)]).into_owned();
+                let bytes = s.ucSSID[..(s.uSSIDLength as usize).min(32)].to_vec();
+                let ssid = String::from_utf8_lossy(&bytes).into_owned();
                 if ssid.is_empty() {
                     continue;
                 }
                 let w = Wifi {
                     ssid,
+                    bytes,
                     signal: n.wlanSignalQuality,
                     secure: n.bSecurityEnabled.as_bool(),
                     known: n.dwFlags & 2 != 0,
                     connected: n.dwFlags & 1 != 0,
                     profile: crate::util::text(&n.strProfileName),
                 };
-                match out.iter_mut().find(|o| o.wifi.ssid == w.ssid) {
+                match out.iter_mut().find(|o| o.wifi.bytes == w.bytes) {
                     Some(o) => {
                         if (!o.wifi.secure && w.secure) || (w.secure == o.wifi.secure && w.signal > o.wifi.signal) {
                             o.auth = n.dot11DefaultAuthAlgorithm;
@@ -172,37 +184,38 @@ impl Wlan {
         self.entries().map(|v| v.into_iter().map(|e| e.wifi).collect())
     }
     /// `Some(forget_on_fail)` when a connection attempt started.
-    fn connect(&self, ssid: &str, password: Option<&str>) -> Option<bool> {
+    fn connect(&self, id: &str, password: Option<&str>) -> Option<Option<String>> {
         let entries = self.entries().unwrap_or_default();
         // Gone since the list was shown.
-        let e = entries.iter().find(|e| e.wifi.ssid == ssid)?;
+        let e = entries.iter().find(|e| e.wifi.id() == id)?;
         let save = |xml: String, replace: bool| unsafe {
             let mut why = 0;
             WlanSetProfile(self.handle, &self.interface, 0, &HSTRING::from(xml), None, replace, None, &mut why) == 0
         };
         let (name, forget_on_fail) = match password {
             Some(p) => {
-                let xml = profile_for(ssid, p, e.auth, e.cipher)?;
-                if !save(xml, true) {
+                let name = profile_name(&e.wifi.bytes);
+                let xml = profile_bytes(&e.wifi.bytes, p, e.auth, e.cipher)?;
+                if !save(xml, e.wifi.known) {
                     return None;
                 }
-                (ssid, !e.wifi.known)
+                (name.clone(), (!e.wifi.known).then_some(name))
             }
-            None if e.wifi.known => (e.wifi.profile.as_str(), false),
+            None if e.wifi.known => (e.wifi.profile.clone(), None),
             None if !e.wifi.secure => {
-                let xml = profile_for(ssid, "", e.auth, e.cipher)?;
+                let xml = profile_bytes(&e.wifi.bytes, "", e.auth, e.cipher)?;
                 if !save(xml, false) {
                     return None;
                 }
-                (ssid, false)
+                (profile_name(&e.wifi.bytes), None)
             }
             None => return None,
         };
         let name = HSTRING::from(name);
         let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
         if unsafe { WlanConnect(self.handle, &self.interface, &c, None) } != 0 {
-            if forget_on_fail {
-                self.forget(ssid);
+            if let Some(profile) = &forget_on_fail {
+                self.forget(profile);
             }
             return None;
         }
@@ -265,7 +278,15 @@ impl Scan {
     }
 }
 
+fn profile_name(ssid: &[u8]) -> String {
+    std::str::from_utf8(ssid).ok().filter(|s| !s.chars().any(char::is_control)).map(str::to_owned).unwrap_or_else(|| format!("Smooth-{}", ssid.iter().map(|b| format!("{b:02X}")).collect::<String>()))
+}
+
+#[cfg(test)]
 fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: DOT11_CIPHER_ALGORITHM) -> Option<String> {
+    profile_bytes(ssid.as_bytes(), password, auth, cipher)
+}
+fn profile_bytes(ssid: &[u8], password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: DOT11_CIPHER_ALGORITHM) -> Option<String> {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let enc = if cipher == DOT11_CIPHER_ALGO_TKIP { "TKIP" } else { "AES" };
     let (auth_name, enc_name, mode, has_key) = match auth {
@@ -280,10 +301,11 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
     }
     let key = if has_key { format!("<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(password)) } else { String::new() };
     // Anybody can put up an open network with the same name, so those are never joined unasked.
-    let s = esc(ssid);
+    let s = esc(&profile_name(ssid));
     // By the name alone Windows only finds networks with plain English letters in it.
-    let hex: String = ssid.bytes().map(|b| format!("{b:02X}")).collect();
-    Some(format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><hex>{hex}</hex><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth_name}</authentication><encryption>{enc_name}</encryption><useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"))
+    let hex: String = ssid.iter().map(|b| format!("{b:02X}")).collect();
+    let ssid_name = std::str::from_utf8(ssid).ok().filter(|s| !s.chars().any(char::is_control)).map(|s| format!("<name>{}</name>", esc(s))).unwrap_or_default();
+    Some(format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><hex>{hex}</hex>{ssid_name}</SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth_name}</authentication><encryption>{enc_name}</encryption><useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"))
 }
 
 fn paired() -> Vec<Bluetooth> {
@@ -377,15 +399,15 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 }
                 Cmd::Check(ssid, left, forget_on_fail) => {
                     if let Some(w) = Wlan::open() {
-                        let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
+                        let on = w.list().is_ok_and(|l| l.iter().any(|w| w.id() == ssid && w.connected));
                         if on {
                             later(&own, 0, Cmd::Scan);
                         } else if left > 0 {
                             later(&own, 1500, Cmd::Check(ssid, left - 1, forget_on_fail));
                         } else {
                             // A wrong password must not stay, or nobody would be asked for the right one.
-                            if forget_on_fail {
-                                w.forget(&ssid);
+                            if let Some(profile) = forget_on_fail {
+                                w.forget(&profile);
                             }
                             net.failed = Some(ssid);
                             later(&own, 0, Cmd::Scan);
@@ -469,6 +491,15 @@ mod tests {
             let p = profile_for(name, "secret", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP).unwrap();
             assert!(p.contains(&format!("<SSID><hex>{hex}</hex><name>{name}</name></SSID>")), "{name}");
         }
+    }
+    #[test]
+    fn binary_ssids_keep_their_identity_and_profile_bytes() {
+        let a = Wifi { bytes: vec![0xff, 0x00, 0x41], ..Default::default() };
+        let b = Wifi { bytes: vec![0xfe, 0x00, 0x41], ..Default::default() };
+        assert_ne!(a.id(), b.id());
+        let xml = profile_bytes(&a.bytes, "secret", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP).unwrap();
+        assert!(xml.contains("<SSID><hex>FF0041</hex></SSID>"));
+        assert!(xml.contains("<name>Smooth-FF0041</name>"));
     }
     #[test]
     fn open_profile() {

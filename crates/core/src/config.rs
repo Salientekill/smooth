@@ -185,6 +185,7 @@ pub struct Look {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
+    pub temperature: bool,
     pub edge: Edge,
     pub order: Vec<Island>,
     pub all_screens: bool,
@@ -291,6 +292,8 @@ pub struct Feeds {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ai {
+    pub claude_color: String,
+    pub codex_color: String,
     /// Read what T3 Code knows.
     pub t3: bool,
     /// Read what the Claude app and Claude Code tell.
@@ -355,6 +358,7 @@ impl Default for Bar {
     fn default() -> Self {
         use Island::*;
         Self {
+            temperature: true,
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
@@ -408,10 +412,32 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self {
+            claude_color: "#facc15".into(),
+            codex_color: "#60a5fa".into(),
+            t3: true,
+            claude: true,
+            codex: true,
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Used,
+            detail: Detail::Rings,
+            warn: true,
+            accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
+    pub fn service_color(&self, maker: &str) -> Option<Color> {
+        let hex = if maker.eq_ignore_ascii_case("Claude") {
+            &self.claude_color
+        } else if maker.eq_ignore_ascii_case("Codex") || maker.eq_ignore_ascii_case("GPT") || maker.eq_ignore_ascii_case("OpenAI") {
+            &self.codex_color
+        } else {
+            return None;
+        };
+        Color::parse(hex)
+    }
     /// What to show for a limit of which this share, 0–1, is used.
     pub fn shown(&self, used: f32) -> f32 {
         match self.count {
@@ -475,6 +501,12 @@ impl Config {
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
+        }
+        if Color::parse(&self.ai.claude_color).is_none() {
+            self.ai.claude_color = Ai::default().claude_color;
+        }
+        if Color::parse(&self.ai.codex_color).is_none() {
+            self.ai.codex_color = Ai::default().codex_color;
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
@@ -573,7 +605,7 @@ mod tests {
     #[test]
     fn limits_count_down_unless_told_otherwise() {
         let ai = |s: &str| Config::parse(s).ai;
-        assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
+        assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"left\"\n").shown(0.25)), (0.25, 0.75));
     }
     #[test]
     fn a_broken_file_is_kept() {

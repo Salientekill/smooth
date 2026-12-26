@@ -15,6 +15,13 @@ fn main() {
         let t = Instant::now();
         println!("== {a}");
         match a.as_str() {
+            "thermal" => {
+                let mut reader = thermal::Reader::default();
+                for _ in 0..5 {
+                    println!("temperature: {:?}", reader.sample());
+                    wait(2000);
+                }
+            }
             "sys" => {
                 println!("{:?}", util::system_look());
                 for m in util::monitors() {
@@ -78,11 +85,11 @@ fn main() {
             }
             "stats" => {
                 let mut s = stats::Sampler::default();
-                s.sample(true, true);
+                s.sample(true, true, true);
                 s.top(5, false);
                 wait(500);
                 let t = Instant::now();
-                println!("{:?} in {:?}", s.sample(true, true), t.elapsed());
+                println!("{:?} in {:?}", s.sample(true, true, true), t.elapsed());
                 let t = Instant::now();
                 println!("{:#?} in {:?}", s.top(4, false), t.elapsed());
             }

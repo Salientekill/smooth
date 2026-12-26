@@ -261,6 +261,7 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
             l.section(tr("Islands"));
+            l.toggle(tr("Temperature"), "", cfg.bar.temperature, |c| c.bar.temperature ^= true);
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
@@ -424,6 +425,9 @@ fn rows(l: &mut List, p: Page) {
             );
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
+            l.section(tr("Colours"));
+            ai_colours(l, true);
+            ai_colours(l, false);
             let on = cfg.bar.order.contains(&Island::Ai);
             l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ai) } else { c.bar.order.push(Island::Ai) })));
             l.section(tr("Notifications"));
@@ -492,6 +496,23 @@ fn rows(l: &mut List, p: Page) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+fn ai_colours(l: &mut List, claude: bool) {
+    let cur = if claude { &l.ui.st.cfg.ai.claude_color } else { &l.ui.st.cfg.ai.codex_color }.clone();
+    let Some(q) = l.row(if claude { "Claude" } else { "Codex / GPT" }, "", 254.0) else { return };
+    let choices = ["#facc15", "#60a5fa", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#4ade80", "#2dd4bf"];
+    for (i, hex) in choices.iter().enumerate() {
+        let r = rect(q.right() - (choices.len() - i) as f32 * 31.0, q.cy() - 13.0, 26.0, 26.0);
+        let col = smooth_core::color::Color::parse(hex).unwrap();
+        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
+        if cur.eq_ignore_ascii_case(hex) {
+            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, l.ui.c.text, l.ui.c.text);
+        }
+        let value = hex.to_string();
+        l.ui.spot(r, hex, 13.0, Act::Set(Rc::new(move |c| if claude { c.ai.claude_color = value.clone() } else { c.ai.codex_color = value.clone() }))).role =
+            Role::Radio(cur.eq_ignore_ascii_case(hex));
+    }
+}
 
 fn accent(l: &mut List) {
     let st = l.ui.st;

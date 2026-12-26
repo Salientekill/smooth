@@ -100,3 +100,27 @@ pub fn ended(pid: u32, time: Duration) -> bool {
         gone
     }
 }
+
+fn created(handle: HANDLE) -> Option<u64> {
+    let (mut start, mut exit, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    unsafe { GetProcessTimes(handle, &mut start, &mut exit, &mut kernel, &mut user).ok()? };
+    Some((start.dwHighDateTime as u64) << 32 | start.dwLowDateTime as u64)
+}
+
+pub fn current_started() -> Option<u64> {
+    created(unsafe { GetCurrentProcess() })
+}
+
+/// Wait and, if necessary, end only the original process on the same handle.
+pub fn wait_or_end(pid: u32, started: u64, time: Duration) {
+    if pid <= 4 || pid == std::process::id() || started == 0 {
+        return;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, pid) else { return };
+        if created(handle) == Some(started) && WaitForSingleObject(handle, time.as_millis().min(u32::MAX as u128 - 1) as u32) == WAIT_TIMEOUT {
+            let _ = TerminateProcess(handle, 1);
+        }
+        let _ = CloseHandle(handle);
+    }
+}

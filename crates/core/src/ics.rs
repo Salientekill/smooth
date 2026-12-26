@@ -144,6 +144,9 @@ fn zones(text: &str, hi: i64) -> Vec<Zone> {
 
 /// `20261224T150000Z`, `20261224T150000`, `20261224`. Returns local seconds and "is a whole day".
 fn stamp(v: &str, to_local: &dyn Fn(i64) -> i64) -> Option<(i64, bool)> {
+    if !matches!(v.len(), 8 | 15 | 16) || v.len() > 8 && (v.as_bytes().get(8) != Some(&b'T') || v.len() == 16 && !v.ends_with('Z')) {
+        return None;
+    }
     let n = |a: usize, b: usize| v.get(a..b)?.parse::<i64>().ok();
     let d = Date::new(n(0, 4)? as i32, n(4, 6)? as u8, n(6, 8)? as u8);
     if !(1..=12).contains(&d.m) || d.d == 0 || d.d > d.month_len() {
@@ -152,7 +155,11 @@ fn stamp(v: &str, to_local: &dyn Fn(i64) -> i64) -> Option<(i64, bool)> {
     if v.len() < 15 {
         return Some((d.days() * DAY, true));
     }
-    let t = d.days() * DAY + n(9, 11)? * 3600 + n(11, 13)? * 60 + n(13, 15)?;
+    let (h, m, s) = (n(9, 11)?, n(11, 13)?, n(13, 15)?);
+    if h > 23 || m > 59 || s > 59 {
+        return None;
+    }
+    let t = d.days() * DAY + h * 3600 + m * 60 + s;
     Some((if v.ends_with('Z') { to_local(t) } else { t }, false))
 }
 
@@ -214,7 +221,7 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             ("BEGIN", "VEVENT") => cur = Some(Raw::default()),
             ("END", "VEVENT") => raws.extend(cur.take()),
             ("BEGIN", _) if cur.is_some() => nested += 1,
-            ("END", _) if cur.is_some() => nested -= 1,
+            ("END", _) if cur.is_some() => nested = (nested - 1).max(0),
             _ => {}
         }
         let Some(r) = cur.as_mut().filter(|_| nested == 0) else { continue };
@@ -244,13 +251,17 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             continue;
         }
         let start = here(first, zone);
-        let len = (r.end.or(r.length.map(|l| start + l)).unwrap_or(start + if all_day { DAY } else { 0 }) - start).max(0);
+        let len = r.end.map(|end| end.saturating_sub(start)).or(r.length).unwrap_or(if all_day { DAY } else { 0 }).max(0);
+        // Reject impossible calendar durations before they reach date rendering.
+        if len > 366 * 10_000 * DAY {
+            continue;
+        }
         let mut starts = vec![];
         if r.rule.is_empty() || r.recurrence_id.is_some() {
             starts.push(start);
         } else {
             // It repeats by the clocks of its zone. Those here may change on another day, so each one is translated by itself.
-            repeat(&r.rule, first, lo - len - APART, hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut steps, &mut |t| starts.push(here(t, zone)));
+            repeat(&r.rule, first, lo.saturating_sub(len).saturating_sub(APART), hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut steps, &mut |t| starts.push(here(t, zone)));
         }
         starts.extend(&r.more);
         starts.sort();
@@ -258,7 +269,7 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
         let skip: HashSet<i64> = r.skip.iter().copied().collect();
         for s in starts {
             let gone = skip.contains(&s) || r.recurrence_id.is_none() && moved.contains(&(r.uid.as_str(), s));
-            if !gone && s < hi && (s + len > lo || s >= lo) {
+            if !gone && s < hi && (s.saturating_add(len) > lo || s >= lo) {
                 if kept.len() == EVENTS {
                     // The starts are in order, so the rest of this event come later still.
                     if kept.peek().is_some_and(|k| k.0 <= s) {
@@ -274,7 +285,7 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
         .into_iter()
         .map(|(s, at, len)| {
             let r = &raws[at];
-            Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day: r.start.is_some_and(|x| x.1) }
+            Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s.saturating_add(len), all_day: r.start.is_some_and(|x| x.1) }
         })
         .collect();
     out.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
@@ -300,7 +311,7 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
         })
         .unwrap_or_default();
     // Each once, or a long list of the same would be gone through for every day.
-    by.retain(|b| b.0.abs() <= 53);
+    by.retain(|b| b.0.unsigned_abs() <= 53);
     by.sort();
     by.dedup();
     let numbers = |k: &str| -> Vec<i64> {

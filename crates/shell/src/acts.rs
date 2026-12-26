@@ -125,9 +125,11 @@ impl App {
                 }
             }
             Act::EndProgram(exe) => {
-                if !wins::end_members(&smooth_platform::stats::resource_members(&exe)) {
-                    self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
-                }
+                let link = self.link.clone();
+                util::thread("end app", move || {
+                    let ok = wins::end_members(&smooth_platform::stats::resource_members(&exe));
+                    link.send(jobs::Msg::Ended(exe, ok));
+                });
             }
             Act::Window(h) => {
                 self.close(false);
@@ -265,7 +267,15 @@ impl App {
 
             Act::Session(s) => {
                 self.close(false);
-                self.save_now();
+                // Locking must remain available even if the disk is unavailable.
+                if !matches!(s, Session::Lock) && !self.save_now() {
+                    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO};
+                    let message = format!("{}. {}?", tr("Changes could not be saved"), tr("Continue"));
+                    let answer = unsafe { MessageBoxW(None, &windows::core::HSTRING::from(message), &windows::core::HSTRING::from("Smooth"), MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) };
+                    if answer != IDYES {
+                        return;
+                    }
+                }
                 match s {
                     Session::Lock => util::session::lock(),
                     Session::Sleep => util::session::sleep(),

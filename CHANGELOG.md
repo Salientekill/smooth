@@ -3,6 +3,60 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.1
+
+The first version of this fork of [fursonek/smooth](https://github.com/fursonek/smooth). From here on Smooth looks for new versions in this
+one.
+
+### New
+
+- The bar can show the temperature. Turn it on under Settings → Bar. A click lists everything that tells its temperature: graphics
+  cards, drives and the thermal zones of Windows.
+- API keys, passwords and other secrets you copy stay out of the clipboard list. There is a switch for it under Settings → Privacy.
+- Memory and processor show whole apps with all their helpers, and a right click on one ends it.
+- The rings of Claude and Codex have colours of their own. Choose them under Settings → AI limits.
+- The pill shows the brightness of a laptop screen when it changes.
+- The greeting in the pill can be turned off, and you can say what it calls you.
+- The limits of T3 Code are also found when it works inside WSL.
+
+### Better
+
+- Start opens above its button, and the islands stay where they are.
+- Dates work when you add an appointment: "Dentist Jan 5 3pm", "5. Januar", "15/01" and "dia 15". So do "3 p.m.", "this Friday" and
+  "segunda às 14h".
+- The calculator knows "100+10%" and "15% de 80", and writes decimals with a comma where you do.
+- Search finds "Straße" by "strasse", and Turkish, Vietnamese and Russian names without their accents. It opens addresses of more
+  countries, and those in your own network.
+- AI limits that nobody has written down for half an hour are pale on the bar, because they can be wrong by then.
+- The bar no longer waits for the disk when it saves something, nor for a big picture you copy or paste from the list.
+- Smooth does less while the screen is off or locked, or when little has changed.
+- The scroll bar of a list can be dragged.
+
+### Fixed
+
+- To-dos and settings are no longer lost for the session when another program holds their file while Smooth starts.
+- If a new version does not start completely, the old one takes its place again. What is not saved yet is settled before an
+  update.
+- Uninstalling an app never offers another version of it, or one of the same name somewhere else.
+- A picture with absurd dimensions on the clipboard no longer stops the clipboard list, or Smooth.
+- A saved Wi-Fi network asks for its password again when the old one no longer works. Networks with accents in their name can be joined.
+- Text that a password manager marks as private can be pasted into the fields of Smooth.
+- AltGr types letters instead of acting like Ctrl.
+- The keyboard goes back to your window when a menu of the bar closes.
+- Enter in Start opens what you chose, also when files are found in the meantime.
+- A list no longer jumps back while you scroll, and a second mouse button no longer leaves an icon stuck halfway.
+- Login codes are the number that is called the code, not another one in the same message.
+- "Clear" also works while a new notification is on its way.
+- Large calendars are kept whole, and one that cannot be fetched keeps its last copy. Yearly events on a certain weekday show on the
+  right day.
+- One island that cannot be drawn no longer takes the others with it.
+- The network chart shows no false peak when the connection comes back.
+- The search for new versions goes on after it was switched off and on again.
+- `--install` waits for the copy that is running, so that one is left in the end.
+
+Thank you njarrar, eylyilmaz, Yash Rawalkar, Syphoenix, Stanislav and 9050nasser, whose changes are in here, and fursonek and everybody
+who made Smooth!
+
 ## 0.6.0
 
 ### New

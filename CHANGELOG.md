@@ -3,6 +3,27 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.2
+
+### Better
+
+- Dates such as "am 10.12", "am 5 Januar" and "10.01.2027" are understood when you add an appointment.
+- An appointment at midnight has a time and is announced, instead of lasting all day.
+- GitHub and calendars are asked again after five minutes when there was no network, not after an hour.
+
+### Fixed
+
+- Quick shortcuts with Ctrl, Shift or Alt are no longer missed while Smooth is busy.
+- A second right click or middle click in quick succession counts.
+- Events that last all day and repeat keep their last day in every time zone, and those on certain days of the month or the year show on
+  the right days.
+- A calendar with a damaged reminder shows the events after it.
+- A player that does not answer no longer stops the buttons of all the others, and never shows the title of the one before.
+- Black and white icons of programs in the background are shown.
+- A screen reader never presses another button when a list has just changed.
+- The outline of a window you drag no longer stays on the screen when the theme changes meanwhile.
+- The taskbar of Windows comes back if Smooth cannot draw its bar, and keeps hiding by itself if you had set it to.
+
 ## 0.6.1
 
 The first version of this fork of [fursonek/smooth](https://github.com/fursonek/smooth). From here on Smooth looks for new versions in this

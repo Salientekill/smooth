@@ -290,7 +290,10 @@ impl Overlay {
             // As in `refresh`, one that fails does not keep the others from it.
             done = done.and(s.redo(&cx, &self.style));
         }
-        self.target = None;
+        // Made again in the new colour when it is needed. Until it is taken out it would stay on the screen.
+        for f in self.target.take().into_iter().flatten() {
+            done = done.and(self.panels.Children().and_then(|c| c.Remove(&f.visual)));
+        }
         done
     }
 

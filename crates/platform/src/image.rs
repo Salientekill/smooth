@@ -181,6 +181,20 @@ fn premultiply(p: &mut Pixels) {
         }
     }
 }
+/// An icon without colours is one picture, twice as high: what is transparent, and below it what is white.
+fn black_and_white(m: &Pixels) -> Option<Pixels> {
+    let h = m.h / 2;
+    let (clear, white) = m.bgra.split_at_checked((m.w * h * 4) as usize).filter(|_| h > 0)?;
+    let on = |p: &[u8; 4]| p[0] != 0;
+    let point = |(c, w): (&[u8; 4], &[u8; 4])| match (on(c), on(w)) {
+        (true, false) => [0, 0, 0, 0],
+        (false, false) => [0, 0, 0, 255],
+        // Both together mean the opposite of what is behind it. White can be seen on the bar.
+        _ => [255; 4],
+    };
+    let bgra = clear.as_chunks::<4>().0.iter().zip(white.as_chunks::<4>().0).flat_map(point).collect();
+    Some(Pixels { w: m.w, h, bgra })
+}
 pub fn from_hicon(icon: HICON) -> Option<Pixels> {
     unsafe {
         let mut i = ICONINFO::default();
@@ -189,7 +203,7 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         let mask = from_hbitmap(i.hbmMask);
         let _ = DeleteObject(i.hbmColor.into());
         let _ = DeleteObject(i.hbmMask.into());
-        let mut p = color?;
+        let Some(mut p) = color else { return mask.as_ref().and_then(black_and_white) };
         if p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0) {
             // An old icon without alpha: the mask says what is transparent.
             let m = mask?;
@@ -269,6 +283,21 @@ mod tests {
         unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).ok().unwrap() };
         assert_eq!(decode(&png(1), 0).map(|p| (p.w, p.h)).ok(), Some((1, 1)));
         assert!(decode(&png(40_000), 0).is_err());
+    }
+    #[test]
+    fn icons_without_colours_are_seen() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, DestroyIcon};
+        // 16 × 2: the first row is transparent, the second one half black and half white.
+        let (clear, white) = ([0xff, 0xff, 0, 0], [0, 0, 0, 0xff]);
+        let p = unsafe {
+            let i = CreateIcon(None, 16, 2, 1, 1, clear.as_ptr(), white.as_ptr()).unwrap();
+            let p = from_hicon(i);
+            let _ = DestroyIcon(i);
+            p.unwrap()
+        };
+        assert_eq!((p.w, p.h), (16, 2));
+        let at = |x: usize, y: usize| p.bgra[(y * 16 + x) * 4..][..4].to_vec();
+        assert_eq!([at(0, 0), at(0, 1), at(15, 1)], [vec![0; 4], vec![0, 0, 0, 255], vec![255; 4]]);
     }
     #[test]
     fn blur_keeps_brightness() {

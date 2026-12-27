@@ -131,6 +131,11 @@ pub fn hidden() -> bool {
 }
 pub fn hide() {
     ask(|| {
+        // Without a taskbar Windows says that it does not hide by itself, and that would be written down as the user's wish.
+        // Whoever starts Explorer hears of it, and asks again.
+        if !hidden() && explorer_bars().is_empty() {
+            return;
+        }
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
         if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
             return;

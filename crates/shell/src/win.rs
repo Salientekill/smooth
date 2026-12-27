@@ -69,7 +69,7 @@ pub enum Ev {
     Drag(isize, Option<(i32, i32)>),
     Drop(isize, Vec<String>, Option<String>),
     /// A screen reader or another tool wants something from the place with this number.
-    Ask(isize, usize, crate::uia::Ask),
+    Ask(isize, usize, u32, crate::uia::Ask),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +79,9 @@ pub enum Call {
 }
 
 thread_local! {
-    static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
+    /// Each with the keys that were held when it happened.
+    static QUEUE: RefCell<VecDeque<(Ev, Held)>> = const { RefCell::new(VecDeque::new()) };
+    static HELD: Cell<Held> = const { Cell::new(Held { ctrl: false, alt: false, shift: false }) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
@@ -91,14 +93,28 @@ pub const WAKE: u32 = WM_APP + 1;
 /// Callback of the reserved strips.
 pub const STRIP: u32 = WM_APP + 2;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Held {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+}
+impl Held {
+    fn now() -> Held {
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
+        Held { ctrl: down(VK_CONTROL), alt: down(VK_MENU), shift: down(VK_SHIFT) }
+    }
+}
+
 pub fn push(e: Ev) {
+    let held = Held::now();
     QUEUE.with_borrow_mut(|q| {
-        if let (Ev::Move(a, ..), Some(Ev::Move(b, ..))) = (&e, q.back()) {
+        if let (Ev::Move(a, ..), Some((Ev::Move(b, ..), _))) = (&e, q.back()) {
             if a == b {
                 q.pop_back();
             }
         }
-        q.push_back(e);
+        q.push_back((e, held));
     });
     // Many messages are sent, not posted, and `GetMessageW` handles those without returning. A
     // posted one makes it return, so that the event is not left until something else happens.
@@ -110,10 +126,12 @@ pub fn push(e: Ev) {
 }
 pub fn next() -> Option<Ev> {
     let e = QUEUE.with_borrow_mut(|q| q.pop_front());
-    if e.is_none() {
+    let Some((e, held)) = e else {
         CALLED.set(false);
-    }
-    e
+        return None;
+    };
+    HELD.set(held);
+    Some(e)
 }
 /// The pointer over text: a text cursor.
 pub fn text_cursor(on: bool) {
@@ -158,11 +176,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let (sx, sy) = screen(x, y);
                 push(Ev::Press(me, Button::Left, sx, sy));
             }
-            WM_RBUTTONDOWN => {
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
                 let (sx, sy) = screen(x, y);
                 push(Ev::Press(me, Button::Right, sx, sy));
             }
-            WM_MBUTTONDOWN => {
+            WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => {
                 let (sx, sy) = screen(x, y);
                 push(Ev::Press(me, Button::Middle, sx, sy));
             }
@@ -427,8 +445,16 @@ pub fn focus(h: isize) {
         let _ = SetFocus(Some(hwnd(h)));
     }
 }
-pub fn held(k: VIRTUAL_KEY) -> bool {
-    unsafe { GetKeyState(k.0 as i32) < 0 }
+/// Whether Ctrl, Alt or Shift was held when what is being handled now happened. By now it may have been let go: a quick
+/// Ctrl+V is over before a busy program gets to it.
+pub fn ctrl() -> bool {
+    HELD.get().ctrl
+}
+pub fn alt() -> bool {
+    HELD.get().alt
+}
+pub fn shift() -> bool {
+    HELD.get().shift
 }
 unsafe fn ime_string(c: HIMC, kind: IME_COMPOSITION_STRING) -> Option<String> {
     unsafe {
@@ -517,6 +543,22 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keys_count_as_they_were_when_it_happened() {
+        while next().is_some() {}
+        let press = |down: bool| unsafe {
+            let mut keys = [0u8; 256];
+            keys[VK_CONTROL.0 as usize] = if down { 0x80 } else { 0 };
+            SetKeyboardState(&keys).unwrap();
+        };
+        press(true);
+        push(Ev::Key(VK_V.0));
+        press(false);
+        push(Ev::Key(VK_A.0));
+        assert_eq!((next(), ctrl()), (Some(Ev::Key(VK_V.0)), true));
+        assert_eq!((next(), ctrl()), (Some(Ev::Key(VK_A.0)), false));
+        assert_eq!(next(), None);
+    }
     #[test]
     fn a_window_alone_does_not_mean_ready() {
         let h = unsafe { CreateWindowExW(Default::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap() };

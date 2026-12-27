@@ -231,6 +231,14 @@ pub struct Todo {
 pub struct OwnEvent {
     pub title: String,
     pub start: i64,
+    /// Said to be at that time. Without one an event is kept at midnight.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed: bool,
+}
+impl OwnEvent {
+    pub fn has_time(&self) -> bool {
+        self.timed || crate::date::minutes(self.start) != 0
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -378,6 +386,13 @@ mod tests {
         drop(w);
         assert_eq!(load::<i32>(&dir.join("a.json")), 7);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn midnight_is_a_time_when_it_was_said() {
+        let old: OwnEvent = serde_json::from_str(r#"{"title":"Birthday","start":86400}"#).unwrap();
+        assert!(!old.has_time(), "older versions kept those without a time at midnight");
+        assert!(OwnEvent { timed: true, ..old.clone() }.has_time() && OwnEvent { start: 86460, ..old.clone() }.has_time());
+        assert!(!serde_json::to_string(&old).unwrap().contains("timed"));
     }
     #[test]
     fn a_timer_goes_on() {

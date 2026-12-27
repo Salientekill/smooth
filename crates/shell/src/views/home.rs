@@ -407,7 +407,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
         let mut r = a.cut_top(40.0).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
-        let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
+        let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some_and(|k| !st.own[k].has_time()) || end > start && minutes(*end) == 0);
         let past = if all_day { st.day < today } else { *end.max(start) < st.now };
         ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
         r.cut_left(18.0);

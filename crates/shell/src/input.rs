@@ -403,7 +403,7 @@ impl App {
             }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
-                self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
+                self.place_caret(n, slot, *f, x, win::shift());
                 Grab::Text(*f, slot)
             }
             _ => {
@@ -469,7 +469,7 @@ impl App {
                         }
                         let act = match (&spot.alt, slot) {
                             (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Bar)),
-                            (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => {
+                            (Act::TrayMenu(i), _) if win::shift() => {
                                 let Some(icon) = self.st.tray.get(*i) else { return };
                                 let pid = smooth_platform::tray::owner_pid(icon);
                                 let end = (pid != 0 && !wins::is_shell(pid)).then_some(pid);
@@ -778,7 +778,7 @@ impl App {
         }
     }
     pub fn typed(&mut self, c: char) {
-        if self.key_used || c.is_control() || command(win::held(VK_CONTROL), win::held(VK_MENU)) {
+        if self.key_used || c.is_control() || command(win::ctrl(), win::alt()) {
             return;
         }
         if self.shown.menu.is_some() {
@@ -816,7 +816,7 @@ impl App {
         if self.composing() {
             return;
         }
-        let (ctrl, shift) = (command(win::held(VK_CONTROL), win::held(VK_MENU)), win::held(VK_SHIFT));
+        let (ctrl, shift) = (command(win::ctrl(), win::alt()), win::shift());
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
         }
@@ -1288,10 +1288,14 @@ impl App {
         self.after(Tick::Unhover, 1200);
     }
     /// Asked for by a screen reader.
-    pub fn asked(&mut self, h: isize, id: usize, what: Ask) {
+    pub fn asked(&mut self, h: isize, id: usize, key: u32, what: Ask) {
         let Some((slot, place)) = crate::uia::decode(id) else { return };
         let Some(n) = self.index(h) else { return };
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
+        // The list may have changed since: then this is another place with the same number.
+        if crate::uia::key(&s.label, s.role) != key {
+            return;
+        }
         match (what, &s.act) {
             (Ask::Focus, _) => self.focus_on(n, slot, place),
             (Ask::Value(v), Act::Slide(x)) => {
@@ -1304,7 +1308,9 @@ impl App {
                 self.dirty |= topic::EDIT;
                 self.edited(*f);
             }
-            _ => self.act(s.act, At { monitor: self.screens[n].m.id, slot, from: r, x: r.x, y: r.bottom() }),
+            (Ask::Press, _) => self.act(s.act, At { monitor: self.screens[n].m.id, slot, from: r, x: r.x, y: r.bottom() }),
+            // Neither a slider nor a field.
+            _ => {}
         }
     }
 

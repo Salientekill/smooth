@@ -82,8 +82,10 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Weather(u64, Option<Weather>),
     Towns(u64, Vec<Town>),
-    Events(u64, Vec<Event>),
-    Github(u64, Vec<(Date, u8, u32)>),
+    /// And whether every calendar could be fetched.
+    Events(u64, Vec<Event>, bool),
+    /// `None`: nobody answered.
+    Github(u64, Option<Vec<(Date, u8, u32)>>),
     Limits(u64, Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -382,7 +384,7 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
         let today = Date::of(os::util::local_now());
         let dir = data_dir().join("calendars");
         let _ = std::fs::create_dir_all(&dir);
-        let mut all = vec![];
+        let (mut all, mut fetched) = (vec![], true);
         for u in &urls {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
             let text = match os::web::get_up_to(u, LARGEST, Duration::from_secs(180)) {
@@ -390,12 +392,15 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
                     let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
                     t
                 }
-                _ => std::fs::read_to_string(&copy).unwrap_or_default(),
+                _ => {
+                    fetched = false;
+                    std::fs::read_to_string(&copy).unwrap_or_default()
+                }
             };
             all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
         }
         all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(turn, all));
+        link.send(Msg::Events(turn, all, fetched));
     });
 }
 fn hash(s: &str) -> u64 {
@@ -408,9 +413,7 @@ pub fn github(link: &Link, user: &str) {
     let url = format!("https://github.com/users/{user}/contributions");
     let (link, turn) = (link.clone(), GITHUB.next());
     thread("github", move || {
-        if let Ok(t) = os::web::get(&url) {
-            link.send(Msg::Github(turn, feeds::contributions(&t)));
-        }
+        link.send(Msg::Github(turn, os::web::get(&url).ok().map(|t| feeds::contributions(&t))));
     });
 }
 

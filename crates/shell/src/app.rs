@@ -96,6 +96,8 @@ struct TrayMenu {
 /// How often painting is tried again after it failed, with twice the time in between each time: a minute in all. After
 /// that it waits for something that has everything painted.
 const PAINT_AGAIN: u32 = 8;
+/// When to ask again if nobody has answered.
+const AGAIN: u64 = 5 * 60_000;
 /// After this many failures the taskbar comes back while we keep trying.
 const GIVE_BACK: u32 = 3;
 /// How long a login code is offered.
@@ -500,13 +502,19 @@ impl App {
         }
         if !failed {
             // Others may have been painted while the one that failed was not asked.
-            if whole {
-                self.unpainted = 0;
+            if whole && std::mem::take(&mut self.unpainted) > PAINT_AGAIN {
+                self.take_over();
             }
         } else if self.unpainted < PAINT_AGAIN {
             // What has changed is forgotten by now, and a page may be half done, so everything starts over.
             self.after(Tick::Restyle, 250 << self.unpainted);
             self.unpainted += 1;
+        } else {
+            if self.unpainted == PAINT_AGAIN && !self.run.trial {
+                self.step_down();
+            }
+            self.unpainted = PAINT_AGAIN + 1;
+            self.after(Tick::Restyle, 60_000);
         }
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
@@ -863,6 +871,11 @@ impl App {
             Ev::Explorer => {
                 // A new taskbar knows nothing about the old one, nor about our strips.
                 if !self.run.trial {
+                    let ours = self.st.cfg.general.replace_taskbar && self.failed < GIVE_BACK && self.unpainted <= PAINT_AGAIN;
+                    if ours && !taskbar::hidden() {
+                        // It was not there yet when we wanted to hide it.
+                        taskbar::hide();
+                    }
                     taskbar::cover_again();
                 }
                 for s in &mut self.screens {
@@ -884,7 +897,7 @@ impl App {
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
-            Ev::Ask(h, n, a) => self.asked(h, n, a),
+            Ev::Ask(h, n, key, a) => self.asked(h, n, key, a),
             e => self.input(e),
         }
     }
@@ -1192,7 +1205,7 @@ impl App {
             }
             Msg::Weather(turn, _) if !jobs::WEATHER.counts(turn) => {}
             Msg::Towns(turn, _) if !jobs::TOWNS.counts(turn) => {}
-            Msg::Events(turn, _) if !jobs::CALENDARS.counts(turn) => {}
+            Msg::Events(turn, ..) if !jobs::CALENDARS.counts(turn) => {}
             Msg::Github(turn, _) if !jobs::GITHUB.counts(turn) => {}
             Msg::Weather(_, w) => match w {
                 Some(w) => {
@@ -1206,14 +1219,21 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
-            Msg::Events(_, v) => {
+            Msg::Events(_, v, fetched) => {
                 st.events = v;
                 self.dirty |= topic::AGENDA;
+                if !fetched {
+                    // As right after the start, when Wi-Fi is not there yet. One that is gone for good costs little.
+                    self.later(Tick::Calendars, AGAIN);
+                }
             }
-            Msg::Github(_, v) => {
-                st.github = v;
-                self.dirty |= topic::GITHUB;
-            }
+            Msg::Github(_, v) => match v {
+                Some(v) => {
+                    st.github = v;
+                    self.dirty |= topic::GITHUB;
+                }
+                None => self.later(Tick::Github, AGAIN),
+            },
             Msg::Limits(turn, ..) if !jobs::LIMITS.counts(turn) => {}
             Msg::Limits(_, accounts, found) => {
                 if st.found.codex_since != found.codex_since {
@@ -1386,6 +1406,12 @@ impl App {
         }
         self.start_over();
     }
+    /// Nothing to show, so nobody should have to do without the real taskbar.
+    fn step_down(&mut self) {
+        keys::stop();
+        tray::stop();
+        taskbar::give_back(Duration::ZERO);
+    }
     pub fn start_over(&mut self) {
         // What an open panel had started must end with it.
         self.close(false);
@@ -1403,10 +1429,7 @@ impl App {
             self.after(Tick::Display, 2000);
             self.failed += 1;
             if self.failed == GIVE_BACK && !self.run.trial {
-                // Nothing to show, so nobody should have to do without the real one.
-                keys::stop();
-                tray::stop();
-                taskbar::give_back(Duration::ZERO);
+                self.step_down();
             }
         }
         self.wallpaper();

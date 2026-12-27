@@ -132,7 +132,7 @@ fn zones(text: &str, hi: i64) -> Vec<Zone> {
             // The clocks still show the old time when they change.
             let mut add = |t: i64| zone.changes.push((t - from, from, to));
             dates.iter().for_each(|d| add(d.0));
-            repeat(rule, start, i64::MIN, hi, &|u| u + from, &mut steps, &mut add);
+            repeat(rule, start, false, i64::MIN, hi, &|u| u + from, &mut steps, &mut add);
         }
         zone.changes.sort();
         if !zone.changes.is_empty() {
@@ -218,7 +218,8 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
     let mut nested = 0;
     for (name, params, val) in unfolded.lines().filter_map(property) {
         match (name.as_str(), val) {
-            ("BEGIN", "VEVENT") => cur = Some(Raw::default()),
+            // What was not closed before belongs to the event before.
+            ("BEGIN", "VEVENT") => (cur, nested) = (Some(Raw::default()), 0),
             ("END", "VEVENT") => raws.extend(cur.take()),
             ("BEGIN", _) if cur.is_some() => nested += 1,
             ("END", _) if cur.is_some() => nested = (nested - 1).max(0),
@@ -261,7 +262,9 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             starts.push(start);
         } else {
             // It repeats by the clocks of its zone. Those here may change on another day, so each one is translated by itself.
-            repeat(&r.rule, first, lo.saturating_sub(len).saturating_sub(APART), hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut steps, &mut |t| starts.push(here(t, zone)));
+            repeat(&r.rule, first, all_day, lo.saturating_sub(len).saturating_sub(APART), hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut steps, &mut |t| {
+                starts.push(here(t, zone))
+            });
         }
         starts.extend(&r.more);
         starts.sort();
@@ -292,12 +295,14 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
     out
 }
 
-/// The times are by the clocks the rule goes by, and `to_local` turns UTC seconds into those.
-fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i64, steps: &mut u32, push: &mut dyn FnMut(i64)) {
+/// The times are by the clocks the rule goes by, and `to_local` turns UTC seconds into those. `whole`: it is about whole days.
+#[allow(clippy::too_many_arguments)]
+fn repeat(rule: &str, start: i64, whole: bool, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i64, steps: &mut u32, push: &mut dyn FnMut(i64)) {
     let get = |k: &str| rule.split(';').find_map(|p| p.split_once('=').filter(|x| x.0 == k).map(|x| x.1));
     let step = get("INTERVAL").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).clamp(1, 10_000);
     let mut left = get("COUNT").and_then(|v| v.parse::<i64>().ok()).unwrap_or(i64::MAX);
-    let until = get("UNTIL").and_then(|v| stamp(v, to_local)).map(|(t, day)| if day { t + DAY - 1 } else { t }).unwrap_or(i64::MAX);
+    // Whole days are the same everywhere, so only the date of their end counts.
+    let until = get("UNTIL").and_then(|v| stamp(if whole { v.get(..8).unwrap_or(v) } else { v }, to_local)).map(|(t, day)| if day { t + DAY - 1 } else { t }).unwrap_or(i64::MAX);
     let (d0, tod) = (Date::of(start), start.rem_euclid(DAY));
     let names = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
     let mut by: Vec<(i64, usize)> = get("BYDAY")
@@ -321,11 +326,16 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
         v
     };
     let (places, mut dates, mut months) = (numbers("BYSETPOS"), numbers("BYMONTHDAY"), numbers("BYMONTH"));
+    let freq = get("FREQ").unwrap_or("");
+    let (numbered, year_days) = (!dates.is_empty(), numbers("BYYEARDAY"));
+    if freq == "YEARLY" && numbered && months.is_empty() && by.is_empty() && year_days.is_empty() {
+        // "The first of every month", said about the year.
+        months = (1..=12).collect();
+    }
     if by.is_empty() && dates.is_empty() {
         dates.push(d0.d as i64);
     }
     months.retain(|m| (1..=12).contains(m));
-    let freq = get("FREQ").unwrap_or("");
     // Go straight to the first days that matter, unless those before have to be counted.
     let every = match freq {
         "DAILY" => step,
@@ -379,7 +389,8 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
             // A daily rule with weekdays keeps to them: "every weekday" is `FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR` in some programs.
             "DAILY" => {
                 let d = d0.add(k);
-                if by.is_empty() || by.iter().any(|b| b.1 == d.weekday()) {
+                let number = !numbered || dates.contains(&(d.d as i64)) || dates.contains(&(d.d as i64 - 1 - d.month_len() as i64));
+                if number && (by.is_empty() || by.iter().any(|b| b.1 == d.weekday())) {
                     emit(d)
                 } else {
                     d.days() * DAY < hi
@@ -404,6 +415,14 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
             "YEARLY" if !months.is_empty() => {
                 let all: Vec<_> = months.iter().map(|&m| month(Date { y: d0.y + k as i32, m: m as u8, d: 1 })).collect();
                 all[0].0.days() * DAY < hi && fitting(&all).into_iter().all(&mut emit)
+            }
+            "YEARLY" if !year_days.is_empty() && by.is_empty() => {
+                let first = Date { y: d0.y + k as i32, m: 1, d: 1 };
+                let len = Date { y: first.y + 1, ..first }.days() - first.days();
+                let mut days: Vec<i64> = year_days.iter().map(|n| if *n < 0 { len + n } else { n - 1 }).filter(|n| (0..len).contains(n)).collect();
+                days.sort();
+                days.dedup();
+                first.days() * DAY < hi && days.into_iter().all(|n| emit(first.add(n)))
             }
             "YEARLY" if !by.is_empty() && get("BYWEEKNO").or(get("BYYEARDAY")).is_none() => {
                 // As much work as twelve months.
@@ -462,6 +481,32 @@ mod tests {
         assert_eq!(first.len(), 60);
         assert!(all.windows(2).all(|w| w[0].start <= w[1].start));
         assert!(Date::of(all[EVENTS - 1].start) < from.add(340));
+    }
+    /// A whole day has no time zone, whatever the end of the rule is written in.
+    #[test]
+    fn whole_days_go_on_until_the_last_one() {
+        let from = Date::new(2026, 12, 20);
+        let days = |rule: &str, hours: i64| events(&format!("BEGIN:VEVENT\nSUMMARY:x\nDTSTART;VALUE=DATE:20261228\nRRULE:{rule}\nEND:VEVENT\n"), from, from.add(30), &|u| u + hours * 3600).len();
+        for hours in [-11, -3, 0, 1, 13] {
+            assert_eq!(days("FREQ=DAILY;UNTIL=20261231T000000Z", hours), 4, "{hours}");
+            assert_eq!(days("FREQ=DAILY;UNTIL=20261231", hours), 4, "{hours}");
+        }
+    }
+    #[test]
+    fn days_by_their_number() {
+        let from = Date::new(2026, 1, 1);
+        let days = |rule: &str, start: &str| -> Vec<String> {
+            let t = format!("BEGIN:VEVENT\nSUMMARY:x\nDTSTART:{start}\nRRULE:{rule}\nEND:VEVENT\n");
+            events(&t, from, from.add(365), &|u| u).into_iter().map(|e| Date::of(e.start).key()).collect()
+        };
+        assert_eq!(days("FREQ=DAILY;BYMONTHDAY=1,-1;COUNT=4", "20260101T090000"), ["2026-01-01", "2026-01-31", "2026-02-01", "2026-02-28"]);
+        assert_eq!(days("FREQ=YEARLY;BYMONTHDAY=1", "20260101T090000").len(), 12);
+        assert_eq!(days("FREQ=YEARLY;BYYEARDAY=1,100,-1", "20260101T090000"), ["2026-01-01", "2026-04-10", "2026-12-31"]);
+    }
+    #[test]
+    fn a_reminder_without_an_end_costs_only_itself() {
+        let r = list("BEGIN:VEVENT\nSUMMARY:a\nDTSTART:20261224T100000\nBEGIN:VALARM\nEND:VEVENT\nBEGIN:VEVENT\nSUMMARY:b\nDTSTART:20261224T110000\nEND:VEVENT", Date::new(2026, 12, 24), 1);
+        assert_eq!(r.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     }
     #[test]
     fn signs_with_a_backslash() {

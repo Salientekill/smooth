@@ -105,7 +105,8 @@ fn time_at(say: Say, low: &[String], at: usize) -> Option<(i64, usize, bool)> {
         pm.or_else(|| Some((false, phrase(say, |w| &w.am, low, i)?)))
     };
     let mut i = at;
-    let before = half(at);
+    // "I am 5 minutes late", "am 5. Januar": these two only stand behind the hour.
+    let before = half(at).filter(|_| !["am", "pm", "a.m.", "p.m."].contains(&low[at].as_str()));
     i += before.map_or(0, |h| h.1);
     let mut t = Time::read(say, low.get(i)?)?;
     i += 1;
@@ -201,9 +202,14 @@ fn date_in_one(say: Say, word: &str) -> Option<(Option<i32>, u8, u8)> {
     })
 }
 /// `15/01`, `5/1/2027`: a year if there is one, the month and the day, and whether it can be nothing but a date. The month only
-/// comes first where all languages write it like this, or where it makes no sense otherwise.
-fn date_in_digits(say: Say, word: &str) -> Option<(Option<i32>, u8, u8, bool)> {
-    let parts: Vec<&str> = word.split('/').collect();
+/// comes first where all languages write it like this, or where it makes no sense otherwise. `10.12.2027` needs its year,
+/// unless a word in front of it says that it is a date (`dated`): `10.12` alone is a time or a price.
+fn date_in_digits(say: Say, word: &str, dated: bool) -> Option<(Option<i32>, u8, u8, bool)> {
+    let points = !word.contains('/');
+    let parts: Vec<&str> = if points { word.strip_suffix('.').unwrap_or(word).split('.').collect() } else { word.split('/').collect() };
+    if points && parts.len() < 3 && !dated {
+        return None;
+    }
     let number = |s: &str| s.parse::<u8>().ok().filter(|_| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()));
     let (a, b) = (number(parts.first()?)?, number(parts.get(1)?)?);
     let year = match parts[2..] {
@@ -212,16 +218,33 @@ fn date_in_digits(say: Say, word: &str) -> Option<(Option<i32>, u8, u8, bool)> {
         _ => return None,
     };
     let real = |(m, d): (u8, u8)| (1..=12).contains(&m) && d > 0 && valid(year.unwrap_or(2028), m, d).is_some();
-    let both = if say.iter().all(|w| w.month_first) { [(a, b), (b, a)] } else { [(b, a), (a, b)] };
+    let both = if points {
+        [(b, a), (b, a)]
+    } else if say.iter().all(|w| w.month_first) {
+        [(a, b), (b, a)]
+    } else {
+        [(b, a), (a, b)]
+    };
     let (m, d) = both.into_iter().find(|x| real(*x))?;
-    Some((year, m, d, year.is_some() || parts[..2].iter().all(|p| p.len() == 2)))
+    Some((year, m, d, dated || year.is_some() || parts[..2].iter().all(|p| p.len() == 2)))
 }
-/// "dia 15": the next day with that number, and how many words it takes.
+/// "am" is what stands in front of a date in German, and nothing else there.
+fn after_am(say: Say, low: &[String], at: usize) -> bool {
+    at > 0 && low[at - 1] == "am" && has(say, |w| &w.joiners, "am")
+}
+/// "dia 15", "am 12.": the next day with that number, and how many words it takes.
 fn day_of_month(say: Say, low: &[String], at: usize, today: Date) -> Option<(Date, usize)> {
-    if !["dia", "día"].contains(&low[at].as_str()) || !has(say, |w| &w.date_joiners, &low[at]) {
+    let german = after_am(say, low, at + 1);
+    if !german && (!["dia", "día"].contains(&low[at].as_str()) || !has(say, |w| &w.date_joiners, &low[at])) {
         return None;
     }
-    let (d, _) = day_number(say, low.get(at + 1)?)?;
+    let word = low.get(at + 1)?;
+    let (d, _) = day_number(say, word)?;
+    let end = at + 2;
+    // "am 5" alone could be the middle of something English.
+    if german && !word.ends_with('.') && end < low.len() && time_at(say, low, end + phrase(say, |w| &w.at, low, end).unwrap_or(0)).is_none() {
+        return None;
+    }
     // "dia 5 de março" is found by its month, and "todo dia 8 h" is about the time.
     if date_at(say, low, at + 1, today, true).is_some() || time_at(say, low, at + 1).is_some() {
         return None;
@@ -259,7 +282,7 @@ fn date_at(say: Say, low: &[String], at: usize, today: Date, sure: bool) -> Opti
     let mut fraction = false;
     let (y, m, d, mut end, mut sure) = if let Some((y, m, d)) = low.get(from).and_then(|w| date_in_one(say, w)) {
         (first.or(y), m, d, from + 1, true)
-    } else if let Some((y, m, d, clear)) = low.get(from).and_then(|w| date_in_digits(say, w)) {
+    } else if let Some((y, m, d, clear)) = low.get(from).and_then(|w| date_in_digits(say, w, after_am(say, low, at))) {
         fraction = !clear;
         (first.or(y), m, d, from + 1, sure || clear)
     } else if let Some((d, th)) = day_number(say, low.get(from)?) {
@@ -402,16 +425,20 @@ fn read(say: Say, text: &str, today: Date, page: Date) -> Option<Entry> {
         let beside_day = std::mem::take(&mut after_day);
         if minutes.is_none() {
             if let Some((m, n, dotted)) = time_at(say, &low, i) {
-                if dotted && !beside_day && ends_with(say, |w| &w.at, &low[..i]) == 0 {
+                let unsure = dotted && !beside_day && ends_with(say, |w| &w.at, &low[..i]) == 0;
+                if !unsure {
+                    minutes = Some(m);
+                    drop_joiner(&mut words, false);
+                    i += n;
+                    continue;
+                }
+                // "am 10.12" is a day.
+                if day.is_some() || !date_at(say, &low, i, today, false).is_some_and(|d| d.0.is_some()) {
                     maybe = Some((words.len(), m));
                     words.push(i);
                     i += 1;
                     continue;
                 }
-                minutes = Some(m);
-                drop_joiner(&mut words, false);
-                i += n;
-                continue;
             }
         }
         if day.is_none() {
@@ -783,6 +810,16 @@ mod tests {
             (&["en"], "Pay rent 1/5 at 3pm", "Pay rent", "2027-01-05", Some(900)),
             // Only one way round makes sense.
             (&["en"], "Pay rent 15/1/2027", "Pay rent", "2027-01-15", None),
+            // "am" stands in front of a date, not of an hour.
+            (&["en", "de"], "Zahnarzt am 10.12", "Zahnarzt", "2027-12-10", None),
+            (&["en", "de"], "Zahnarzt am 10.1. um 15 Uhr", "Zahnarzt", "2027-01-10", Some(900)),
+            (&["en", "de"], "Zahnarzt 10.01.2027", "Zahnarzt", "2027-01-10", None),
+            (&["en", "de"], "Zahnarzt am 5 Januar", "Zahnarzt", "2027-01-05", None),
+            (&["en", "de"], "Treffen am 12 um 15 Uhr", "Treffen", "2027-01-12", Some(900)),
+            (&["en", "de"], "Treffen am 12. mit Anna", "Treffen mit Anna", "2027-01-12", None),
+            (&["en", "de"], "Treffen um 10.12", "Treffen", "2026-12-24", Some(612)),
+            (&["en"], "I am 5 minutes late", "I am 5 minutes late", "2026-12-24", None),
+            (&["en"], "Dentist 5 am", "Dentist", "2026-12-24", Some(300)),
             // Not dates.
             (&["en", "pt"], "Comprar 1/2 kg", "Comprar 1/2 kg", "2026-12-24", None),
             (&["en", "pt"], "Suporte 24/7", "Suporte 24/7", "2026-12-24", None),

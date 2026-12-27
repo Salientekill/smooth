@@ -37,6 +37,8 @@ pub enum Ask {
 #[derive(Clone)]
 struct Node {
     id: usize,
+    /// Which control it is. The number alone is only a place in a list.
+    key: u32,
     /// The group it is in; 0 for groups.
     parent: usize,
     name: String,
@@ -68,6 +70,13 @@ thread_local! {
     static SNAPS: RefCell<HashMap<isize, Rc<Snap>>> = RefCell::default();
     /// What was chosen in a list last time, so that a change is said once.
     static CHOSEN: RefCell<String> = RefCell::default();
+}
+/// Tells one control from another at the same place: by its name and what it is, not by what it shows at the moment.
+pub fn key(label: &str, role: Role) -> u32 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (label, std::mem::discriminant(&role)).hash(&mut h);
+    h.finish() as u32
 }
 fn snap(win: isize) -> Rc<Snap> {
     SNAPS.with_borrow(|s| s.get(&win).cloned().unwrap_or_default())
@@ -110,7 +119,7 @@ pub fn publish(a: &App) {
             let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
             let group = surface_no(slot) << 20 | GROUP;
             let px = |r: Rect| crate::surface::px(r, s.scale);
-            let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
+            let node = Node { id: group, key: 0, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
             out.nodes.push(node.clone());
             for p in f.page.order() {
                 let (Some(spot), Some(r)) = (f.page.spot(p), f.page.place(p)) else { continue };
@@ -125,6 +134,7 @@ pub fn publish(a: &App) {
                 let hidden = matches!(p, Place::Body(_)) && !f.page.in_view(r);
                 out.nodes.push(Node {
                     id,
+                    key: key(&spot.label, spot.role),
                     parent: group,
                     name: if spot.detail.is_empty() { spot.label.clone() } else { format!("{}, {}", spot.label, spot.detail) },
                     role: Some(spot.role),
@@ -176,7 +186,8 @@ pub fn focused(a: &App) {
     let Some((win, slot, p)) = a.focus else { return };
     if listening() {
         publish(a);
-        let it: IRawElementProviderSimple = Item { win, id: encode(slot, p) }.into();
+        let Some(it) = snap(win).node(encode(slot, p)).map(|n| Item::new(win, n)) else { return };
+        let it: IRawElementProviderSimple = it.into();
         unsafe {
             let _ = UiaRaiseAutomationEvent(&it, UIA_AutomationFocusChangedEventId);
         }
@@ -211,10 +222,12 @@ fn on_screen(win: isize, r: Rect) -> UiaRect {
     let (ox, oy) = snap(win).origin;
     UiaRect { left: (ox as f32 + r.x) as f64, top: (oy as f32 + r.y) as f64, width: r.w as f64, height: r.h as f64 }
 }
-fn ask(win: isize, id: usize, a: Ask) {
-    win::push(Ev::Ask(win, id, a));
+fn ask(i: &Item, a: Ask) -> Result<()> {
+    i.get(|_| ())?;
+    win::push(Ev::Ask(i.win, i.id, i.key, a));
     // The question may have come in the middle of waiting; look at the list again.
-    win::nudge(win);
+    win::nudge(i.win);
+    Ok(())
 }
 
 #[implement(IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot)]
@@ -248,7 +261,7 @@ impl IRawElementProviderFragment_Impl for Root_Impl {
             NavigateDirection_LastChild => s.kids(0).next_back(),
             _ => None,
         };
-        to.map(|n| Item { win: self.win, id: n.id }.into()).ok_or(Error::empty())
+        to.map(|n| Item::new(self.win, n).into()).ok_or(Error::empty())
     }
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
         Ok(std::ptr::null_mut())
@@ -276,11 +289,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
         // The groups come from the top layer down, and later places lie above earlier ones.
         let group = s.kids(0).find(|g| g.r.contains(x, y));
         let hit = group.map(|g| s.kids(g.id).rfind(|n| !n.hidden && n.r.contains(x, y)).unwrap_or(g));
-        hit.map(|n| Item { win: self.win, id: n.id }.into()).ok_or(Error::empty())
+        hit.map(|n| Item::new(self.win, n).into()).ok_or(Error::empty())
     }
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
         let s = snap(self.win);
-        s.node(s.focus).map(|n| Item { win: self.win, id: n.id }.into()).ok_or(Error::empty())
+        s.node(s.focus).map(|n| Item::new(self.win, n).into()).ok_or(Error::empty())
     }
 }
 
@@ -288,18 +301,20 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
 struct Item {
     win: isize,
     id: usize,
+    key: u32,
 }
 impl Item {
+    fn new(win: isize, n: &Node) -> Item {
+        Item { win, id: n.id, key: n.key }
+    }
     fn get<T>(&self, f: impl FnOnce(&Node) -> T) -> Result<T> {
-        snap(self.win).node(self.id).map(f).ok_or_else(missing)
+        snap(self.win).node(self.id).filter(|n| n.key == self.key).map(f).ok_or_else(missing)
     }
     fn again(&self) -> Item {
-        Item { win: self.win, id: self.id }
+        Item { ..*self }
     }
     fn press(&self) -> Result<()> {
-        self.get(|_| ())?;
-        ask(self.win, self.id, Ask::Press);
-        Ok(())
+        ask(self, Ask::Press)
     }
 }
 impl IRawElementProviderSimple_Impl for Item_Impl {
@@ -348,7 +363,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
 impl IRawElementProviderFragment_Impl for Item_Impl {
     fn Navigate(&self, d: NavigateDirection) -> Result<IRawElementProviderFragment> {
         let s = snap(self.win);
-        let me = s.node(self.id).ok_or_else(missing)?;
+        let me = s.node(self.id).filter(|n| n.key == self.key).ok_or_else(missing)?;
         let near = |by: isize| {
             let all: Vec<&Node> = s.kids(me.parent).collect();
             let i = all.iter().position(|n| n.id == me.id)?;
@@ -363,12 +378,12 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
             NavigateDirection_LastChild => s.kids(me.id).next_back(),
             _ => None,
         };
-        to.map(|n| Item { win: self.win, id: n.id }.into()).ok_or(Error::empty())
+        to.map(|n| Item::new(self.win, n).into()).ok_or(Error::empty())
     }
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
         unsafe {
-            let a = SafeArrayCreateVector(VT_I4, 0, 2);
-            for (i, v) in [UiaAppendRuntimeId as i32, self.id as i32].iter().enumerate() {
+            let a = SafeArrayCreateVector(VT_I4, 0, 3);
+            for (i, v) in [UiaAppendRuntimeId as i32, self.id as i32, self.key as i32].iter().enumerate() {
                 SafeArrayPutElement(a, &(i as i32), v as *const i32 as _)?;
             }
             Ok(a)
@@ -381,8 +396,7 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
         Ok(std::ptr::null_mut())
     }
     fn SetFocus(&self) -> Result<()> {
-        ask(self.win, self.id, Ask::Focus);
-        Ok(())
+        ask(self, Ask::Focus)
     }
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
         Ok(Root { win: self.win }.into())
@@ -420,8 +434,7 @@ impl ISelectionItemProvider_Impl for Item_Impl {
 }
 impl IRangeValueProvider_Impl for Item_Impl {
     fn SetValue(&self, v: f64) -> Result<()> {
-        ask(self.win, self.id, Ask::Value((v / 100.0).clamp(0.0, 1.0) as f32));
-        Ok(())
+        ask(self, Ask::Value((v / 100.0).clamp(0.0, 1.0) as f32))
     }
     fn Value(&self) -> Result<f64> {
         self.get(|n| (n.value as f64 * 100.0).round())
@@ -444,8 +457,7 @@ impl IRangeValueProvider_Impl for Item_Impl {
 }
 impl IValueProvider_Impl for Item_Impl {
     fn SetValue(&self, v: &PCWSTR) -> Result<()> {
-        ask(self.win, self.id, Ask::Text(unsafe { v.to_string()? }));
-        Ok(())
+        ask(self, Ask::Text(unsafe { v.to_string()? }))
     }
     fn Value(&self) -> Result<BSTR> {
         self.get(|n| BSTR::from(n.text.as_deref().unwrap_or_default()))
@@ -458,6 +470,30 @@ impl IValueProvider_Impl for Item_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn another_control_at_the_same_place_is_not_the_same() {
+        let node = |label: &str| Node {
+            id: 7,
+            key: key(label, Role::Button),
+            parent: 1,
+            name: label.into(),
+            role: Some(Role::Button),
+            r: Default::default(),
+            value: 0.0,
+            text: None,
+            secret: false,
+            hidden: false,
+        };
+        let show = |label: &str| SNAPS.with_borrow_mut(|s| s.insert(-5, Rc::new(Snap { nodes: vec![node(label)], ..Default::default() })));
+        show("Delete milk");
+        let item = Item::new(-5, &node("Delete milk"));
+        assert!(item.get(|_| ()).is_ok());
+        show("Delete bread");
+        assert!(item.get(|_| ()).is_err() && item.press().is_err());
+        // What it shows may change.
+        assert_eq!(key("Mute", Role::Toggle(true)), key("Mute", Role::Toggle(false)));
+        assert_ne!(key("Mute", Role::Toggle(true)), key("Mute", Role::Button));
+    }
     #[test]
     fn numbers_lead_back_to_places() {
         let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i)));

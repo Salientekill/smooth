@@ -3,11 +3,12 @@ use crate::image::{self, Pixels};
 use crate::Post;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
 use windows::Storage::Streams::*;
+use windows::Win32::Foundation::ERROR_TIMEOUT;
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
@@ -153,15 +154,34 @@ impl Drop for Transport {
 }
 
 const TICKS: f64 = 1e7;
+/// How long a player may take to say what it plays. All of them share one thread.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Wait for an answer, but not forever as `join` does.
+macro_rules! answer {
+    ($asked:expr) => {
+        $asked.and_then(|a| {
+            let (tx, rx) = channel();
+            a.when(move |_| {
+                let _ = tx.send(());
+            })?;
+            if rx.recv_timeout(PATIENCE).is_err() {
+                let _ = a.Cancel();
+                return Err(ERROR_TIMEOUT.into());
+            }
+            a.GetResults()
+        })
+    };
+}
 
 fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
-    let s = r.OpenReadAsync().ok()?.join().ok()?;
+    let s = answer!(r.OpenReadAsync()).ok()?;
     let n = s.Size().ok()?;
     if n == 0 || n > 20_000_000 {
         return None;
     }
     let rd = DataReader::CreateDataReader(&s.GetInputStreamAt(0).ok()?).ok()?;
-    rd.LoadAsync(n as u32).ok()?.join().ok()?;
+    answer!(rd.LoadAsync(n as u32)).ok()?;
     let mut b = vec![0u8; n as usize];
     rd.ReadBytes(&mut b).ok()?;
     image::decode(&b, 400).ok()
@@ -282,6 +302,8 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 if !same {
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
                     cmd = Cmd::Song;
+                    // If the new one does not say what it plays, the old title is still wrong.
+                    song = Default::default();
                 }
             }
             if let Some(w) = &watch {
@@ -294,7 +316,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     _ => Ok(()),
                 };
                 if cmd == Cmd::Song {
-                    if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join()) {
+                    if let Ok(p) = answer!(s.TryGetMediaPropertiesAsync()) {
                         let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
                         let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
                         let new = p.Thumbnail().ok().and_then(|t| cover(&t));

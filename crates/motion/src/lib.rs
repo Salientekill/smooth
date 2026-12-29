@@ -209,6 +209,18 @@ impl Motion {
     pub fn bounce(&self) -> Option<Spring> {
         self.spring(25.0, 0.42)
     }
+    /// Something new takes its place: hardly any swing, it should not ask for attention.
+    pub fn arrive(&self) -> Option<Spring> {
+        self.spring(19.0, 0.88)
+    }
+    /// How long it waits until there is room for it.
+    pub fn make_room(&self) -> Duration {
+        self.time(90.0)
+    }
+    /// One breath of the line under an app that is starting. Nothing moves for those who want it still.
+    pub fn breath(&self) -> Duration {
+        self.time(1100.0)
+    }
     /// What hangs on the pointer swings back.
     pub fn swing(&self) -> Option<Spring> {
         self.spring(13.0, 0.5)
@@ -294,7 +306,7 @@ mod tests {
     #[test]
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };
-        assert!(m.panel().is_none() && m.content_in().is_zero());
+        assert!(m.panel().is_none() && m.content_in().is_zero() && m.breath().is_zero() && m.make_room().is_zero());
         let mut a = Animated::new(0.0);
         a.go(Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);
@@ -306,6 +318,12 @@ mod tests {
         assert!(m.wave(0.0).is_zero() && m.wave(-5.0).is_zero());
         assert!(m.wave(100.0) < m.wave(300.0) && m.wave(1e6) <= Duration::from_millis(121));
         assert!(m.emerge(1.0).unwrap().overshoot() > m.emerge(0.0).unwrap().overshoot());
+    }
+
+    #[test]
+    fn what_is_new_hardly_swings() {
+        let m = Motion::default();
+        assert!(m.arrive().unwrap().overshoot() < 0.01 && m.bounce().unwrap().overshoot() > 0.2);
     }
 
     #[test]

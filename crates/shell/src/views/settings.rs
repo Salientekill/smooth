@@ -256,7 +256,16 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
             match cfg.bar.hide {
-                Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
+                Hide::Never => {
+                    l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
+                    if cfg.bar.reserve_space {
+                        l.pick(
+                            tr("Behind the bar"),
+                            tr("While a window ends above it"),
+                            picks!(cfg.bar.behind, bar.behind; tr("Off") => Behind::Nothing, tr("Blurred") => Behind::Blurred, tr("Plain") => Behind::Plain, tr("Joined") => Behind::Joined),
+                        );
+                    }
+                }
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }

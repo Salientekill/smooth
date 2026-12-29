@@ -6,10 +6,10 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
-use smooth_compose::parts::{Frame, Lens};
+use smooth_compose::parts::{Frame, Lens, Shelf};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Behind, Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -158,6 +158,10 @@ pub struct Overlay {
     thumbs_for: Vec<(isize, Rect)>,
     strip: Option<Strip>,
     strip_at: Option<Instant>,
+    /// What lies behind the bar, which kind it is, and whether it is there now.
+    shelf: Option<(Shelf, Behind)>,
+    shelved: bool,
+    root: ContainerVisual,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
@@ -229,6 +233,9 @@ impl Overlay {
             thumbs_for: vec![],
             strip: None,
             strip_at: None,
+            shelf: None,
+            shelved: false,
+            root,
             bar: vec![],
             carriers: vec![],
             pop: None,
@@ -290,6 +297,7 @@ impl Overlay {
             // As in `refresh`, one that fails does not keep the others from it.
             done = done.and(s.redo(&cx, &self.style));
         }
+        self.drop_shelf();
         // Made again in the new colour when it is needed. Until it is taken out it would stay on the screen.
         for f in self.target.take().into_iter().flatten() {
             done = done.and(self.panels.Children().and_then(|c| c.Remove(&f.visual)));
@@ -307,6 +315,45 @@ impl Overlay {
         let height = (layout::STRIP * self.scale).round() as i32;
         self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height);
         self.strip_at = Some(Instant::now());
+    }
+    /// Where the bar's strip begins, on the desktop. `None` while no space is kept for it.
+    pub fn line(&self, st: &State) -> Option<i32> {
+        let h = (layout::STRIP * self.scale).round() as i32;
+        self.strip.as_ref().map(|_| if st.cfg.bar.edge == Edge::Top { self.m.y + h } else { self.m.y + self.m.h - h })
+    }
+    fn drop_shelf(&mut self) {
+        if let Some((s, _)) = self.shelf.take() {
+            let _ = self.root.Children().and_then(|c| c.Remove(&s.visual));
+        }
+        self.shelved = false;
+    }
+    /// Put something behind the bar, or take it away.
+    pub fn shelve(&mut self, st: &State, motion: Motion, on: bool) -> Result<()> {
+        let kind = st.cfg.bar.behind;
+        let on = on && kind != Behind::Nothing;
+        let time = motion.content_in().mul_f32(1.6);
+        if on && self.shelf.as_ref().is_none_or(|s| s.1 != kind) {
+            self.drop_shelf();
+            let (top, h) = (st.cfg.bar.edge == Edge::Top, (layout::STRIP * self.scale).round());
+            let at = rect(0.0, if top { 0.0 } else { self.m.h as f32 - h }, self.m.w as f32, h);
+            let blur = kind == Behind::Blurred && matches!(self.style.backdrop, Backdrop::Live);
+            let color = if blur { st.pal.solid.alpha(if st.pal.dark { 0.72 } else { 0.66 }) } else { st.pal.solid };
+            let s = Shelf::new(&self.gfx, at, color, blur, st.pal.line, top)?;
+            self.root.Children()?.InsertAtBottom(&s.visual)?;
+            self.shelf = Some((s, kind));
+        }
+        if self.shelved != on {
+            self.shelved = on;
+            if let Some((s, _)) = &self.shelf {
+                s.show(on, time)?;
+            }
+        }
+        self.flatten(time)
+    }
+    /// Islands on a shelf they are one with have no edges. A panel always has.
+    fn flatten(&self, time: Duration) -> Result<()> {
+        let joined = self.shelved && matches!(self.shelf, Some((_, Behind::Joined)));
+        self.bar.iter().try_for_each(|(_, s)| s.glass.plain(joined && matches!(s.what, What::Island(_)), time))
     }
     /// Re-apply the reserved strip if Explorer dropped it from this screen's work area.
     pub fn check_strip(&mut self, st: &State) {
@@ -426,6 +473,7 @@ impl Overlay {
                 }
             }
         }
+        note(self.flatten(motion.content_in()));
         for (i, s) in old {
             note(s.glass.pop_out(motion.popover()));
             let c = self.carriers.iter().position(|c| c.0 == i).map(|k| self.carriers.remove(k).1);

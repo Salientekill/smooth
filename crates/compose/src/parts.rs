@@ -70,6 +70,25 @@ impl Frame {
             self.shape.SetFillBrush(&b)
         }
     }
+    /// Grow fainter and stronger again until `calm`. Runs in the compositor.
+    pub fn breathe(&self, breath: Duration) -> Result<()> {
+        if breath.is_zero() {
+            return Ok(());
+        }
+        let c = self.visual.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        let soft = c.CreateCubicBezierEasingFunction(v2(0.45, 0.0), v2(0.55, 1.0))?;
+        a.InsertKeyFrame(0.0, 0.25)?;
+        a.InsertKeyFrameWithEasingFunction(0.5, 1.0, &soft)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, 0.25, &soft)?;
+        a.SetDuration(span(breath))?;
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        self.visual.StartAnimation(h!("Opacity"), &a)
+    }
+    /// Stay as it is from now on.
+    pub fn calm(&self, time: Duration) -> Result<()> {
+        fade(&self.visual, None, 1.0, time, Duration::ZERO)
+    }
     pub fn at(&self) -> Option<Rect> {
         self.at.get()
     }
@@ -271,6 +290,37 @@ impl Caret {
         a.SetDuration(span(Duration::from_millis(1060)))?;
         a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
         self.visual.StartAnimation(h!("Opacity"), &a)
+    }
+}
+
+/// What lies behind the whole bar, from one side of the screen to the other.
+pub struct Shelf {
+    pub visual: ContainerVisual,
+}
+impl Shelf {
+    /// `at`: its place in pixels. `blur`: what is behind shines through `color`. The `line` is on the side of the window.
+    pub fn new(gfx: &Gfx, at: Rect, color: Color, blur: bool, line: Color, line_below: bool) -> Result<Shelf> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        visual.SetOffset(v3(at.x, at.y))?;
+        visual.SetSize(v2(at.w, at.h))?;
+        visual.SetOpacity(0.0)?;
+        let sheet = |brush: &CompositionBrush, y: f32, h: f32| -> Result<()> {
+            let v = c.CreateSpriteVisual()?;
+            v.SetOffset(v3(0.0, y))?;
+            v.SetSize(v2(at.w, h))?;
+            v.SetBrush(brush)?;
+            visual.Children()?.InsertAtTop(&v)
+        };
+        if blur {
+            sheet(&c.CreateHostBackdropBrush()?.cast()?, 0.0, at.h)?;
+        }
+        sheet(&c.CreateColorBrushWithColor(ui_color(color))?.cast()?, 0.0, at.h)?;
+        sheet(&c.CreateColorBrushWithColor(ui_color(line))?.cast()?, if line_below { at.h - 1.0 } else { 0.0 }, 1.0)?;
+        Ok(Shelf { visual })
+    }
+    pub fn show(&self, on: bool, time: Duration) -> Result<()> {
+        fade(&self.visual, None, if on { 1.0 } else { 0.0 }, time, Duration::ZERO)
     }
 }
 

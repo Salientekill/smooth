@@ -461,7 +461,7 @@ impl Page {
             let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None });
             let q = r.h / 2.0;
             match &s.draw {
-                Drawn::Dot(col) => {
+                Drawn::Dot(col) | Drawn::Breath(col) => {
                     if live.dot.is_none() {
                         let f = Frame::new(cx.gfx, (self.size.w * 4.0, self.size.h * 2.0), 0.0, *col)?;
                         kids.InsertAtBottom(&f.visual)?;
@@ -472,6 +472,12 @@ impl Page {
                         d.color(cx.gfx, *col)?;
                     }
                     d.go(r, q, cx.motion.follow(), cx.motion.content_in())?;
+                    let (was, is) = (!fresh && matches!(live.sprite.draw, Drawn::Breath(_)), matches!(s.draw, Drawn::Breath(_)));
+                    if is && !was {
+                        d.breathe(cx.motion.breath())?;
+                    } else if was && !is {
+                        d.calm(cx.motion.content_in())?;
+                    }
                 }
                 _ => {
                     let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
@@ -508,8 +514,10 @@ impl Page {
                         glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
                     }
                     if fresh && !first {
-                        fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
-                        scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
+                        // The others move aside first.
+                        let after = cx.motion.make_room();
+                        fade(holder, Some(0.0), 1.0, cx.motion.content_in(), after)?;
+                        scale(&l.visual, cx.motion.arrive().map(|_| 0.7), 1.0, cx.motion.arrive(), after)?;
                     }
                 }
             }

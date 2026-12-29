@@ -4,7 +4,7 @@ use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
-use crate::surface::{Place, Poke, LEAP};
+use crate::surface::{Place, Poke, LEAP, STEP};
 use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
@@ -12,7 +12,7 @@ use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::bubble::{Bubble, Level};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Behind, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -61,7 +61,7 @@ pub enum Tick {
     /// Is the window on the pointer still wanted there?
     Haul,
     /// Icons of what is being started hop again.
-    Hop,
+    Starting,
     Switcher,
     Apps,
     Files,
@@ -94,6 +94,12 @@ struct TrayMenu {
 }
 
 /// How often painting is tried again after it failed, with twice the time in between each time: a minute in all. After
+/// An app that is there sooner than this needs no sign that it is starting.
+const SLOW: Duration = Duration::from_millis(250);
+/// How long to wait for a window. An app that is open already may only come to the front.
+fn patience(had: usize) -> Duration {
+    Duration::from_millis(if had > 0 { 1200 } else { 10_000 })
+}
 /// that it waits for something that has everything painted.
 const PAINT_AGAIN: u32 = 8;
 /// When to ask again if nobody has answered.
@@ -214,6 +220,8 @@ pub struct App {
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
+    /// Screens where a window ends right at the bar.
+    rested: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     pub game: bool,
@@ -229,7 +237,8 @@ pub struct App {
     unpainted: u32,
     pub tray_click: Option<(usize, Instant)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
-    starting: Vec<(String, usize, u32)>,
+    /// Which apps are starting, how many windows they had, and since when.
+    starting: Vec<(String, usize, Instant)>,
     pub switch_all: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
@@ -337,6 +346,7 @@ impl App {
             tray_menu: None,
             covered: vec![],
             reached: vec![],
+            rested: vec![],
             revealed: None,
             game: false,
             visible: true,
@@ -684,7 +694,7 @@ impl App {
                     self.look_around();
                 }
             }
-            Tick::Hop => self.hop(),
+            Tick::Starting => self.starting(),
             Tick::Switcher => self.open_switcher(),
             Tick::Apps => {
                 self.apps_at = None;
@@ -969,32 +979,30 @@ impl App {
             let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
         }
     }
-    /// The icon hops until the app has a new window, or it takes too long.
+    /// The icon takes note of it. If it takes longer, there is a line under it until the app has a new window.
     pub fn starts(&mut self, id: &str) {
         let had = self.open_windows(id);
         self.starting.retain(|s| s.0 != id);
-        // An app that is open already may only come to the front.
-        self.starting.push((id.into(), had, if had > 0 { 2 } else { 8 }));
-        self.later(Tick::Hop, 0);
+        self.starting.push((id.into(), had, Instant::now()));
+        self.poke(id, Poke::Hop(STEP));
+        self.starting();
     }
     fn open_windows(&self, id: &str) -> usize {
         self.st.tasks.iter().find(|t| t.id == id).map_or(0, |t| t.windows.len())
     }
-    fn hop(&mut self) {
+    fn starting(&mut self) {
         let mut list = std::mem::take(&mut self.starting);
-        list.retain_mut(|(id, had, left)| {
-            let on = *left > 0 && self.open_windows(id) <= *had;
-            if on {
-                *left -= 1;
-                self.poke(id, Poke::Hop(LEAP));
-            }
-            on
-        });
-        self.starting = list;
-        let time = self.motion.hop();
-        if !self.starting.is_empty() && !time.is_zero() {
-            self.after(Tick::Hop, time.as_millis() as u64 + 40);
+        list.retain(|s| self.open_windows(&s.0) <= s.1 && s.2.elapsed() < patience(s.1));
+        let slow: Vec<String> = list.iter().filter(|s| s.2.elapsed() >= SLOW).map(|s| s.0.clone()).collect();
+        if slow != self.st.starting {
+            self.st.starting = slow;
+            self.dirty |= topic::APPS;
         }
+        self.cancel(Tick::Starting);
+        if let Some(t) = list.iter().map(|s| s.2 + if s.2.elapsed() < SLOW { SLOW } else { patience(s.1) }).min() {
+            self.at(Tick::Starting, t);
+        }
+        self.starting = list;
     }
     /// Another window came to the front.
     fn activated(&mut self) {
@@ -1346,6 +1354,8 @@ impl App {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
             let _ = s.restyle(&self.st, self.motion, solid, wall);
         }
+        // What lies behind the bar has another colour now.
+        self.after(Tick::Look, 0);
         self.dirty = topic::ALL;
     }
     pub fn wallpaper(&self) {
@@ -1484,8 +1494,8 @@ impl App {
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
-        wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        wins::FOLLOW.store(c.bar.hide == Hide::Covered || on && c.bar.behind != Behind::Nothing, Relaxed);
         for s in &mut self.screens {
             s.reserve(&self.st, on);
         }
@@ -1570,6 +1580,7 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.starting();
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -1589,10 +1600,17 @@ impl App {
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
+        self.rested.clear();
         for s in &self.screens {
             let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
             if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
+            }
+            if let Some(line) = s.line(&self.st).filter(|_| self.st.cfg.bar.behind != Behind::Nothing) {
+                let top = self.st.cfg.bar.edge == Edge::Top;
+                if self.st.wins.iter().any(|w| !w.minimized && wins::rests(w.hwnd, s.m.id, line, top)) {
+                    self.rested.push(s.m.id);
+                }
             }
             // What is in front on that screen decides, not only what has the keyboard.
             let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
@@ -1673,6 +1691,8 @@ impl App {
             if pointed {
                 self.after(Tick::Look, 400);
             }
+            let rests = side == Side::Here && self.rested.contains(&id);
+            let _ = self.screens[n].shelve(&self.st, self.motion, rests);
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume and the brightness are.
@@ -2350,6 +2370,10 @@ impl App {
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
+        }
+        if was.bar.behind != now.bar.behind {
+            self.reserve();
+            self.after(Tick::Look, 0);
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);

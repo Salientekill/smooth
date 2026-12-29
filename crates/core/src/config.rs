@@ -26,6 +26,11 @@ choice!(
     Hide { Never, Covered, Always }
 );
 choice!(
+    /// What is behind the bar while a window ends right above it: the wallpaper, a blur of it, one plain colour, or that
+    /// colour with the islands lying on it without edges of their own.
+    Behind { Nothing, Blurred, Plain, Joined }
+);
+choice!(
     /// Which limit of an account stands for all of them.
     Number { Fullest, Session, Week }
 );
@@ -196,6 +201,8 @@ pub struct Bar {
     pub hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
+    /// Only while space is kept for the bar.
+    pub behind: Behind,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
@@ -366,6 +373,7 @@ impl Default for Bar {
             floating_panels: false,
             hide: Hide::Never,
             reserve_space: true,
+            behind: Behind::Nothing,
             icon_size: 26.0,
             magnify: true,
             middle_click_closes: false,

@@ -472,6 +472,31 @@ pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> 
         q.left < r && q.right > l && q.top < b && q.bottom > t
     }
 }
+/// Whether a window ends at the edge of the bar, `line` pixels from the top of the desktop: a maximised one, or one that takes
+/// a good part of the screen. `top`: the bar is above it.
+pub fn rests(h: isize, monitor: isize, line: i32, top: bool) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let on = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        if on.0 as isize != monitor || !GetMonitorInfoW(on, &mut m).as_bool() {
+            return false;
+        }
+        if IsZoomed(w).as_bool() {
+            return true;
+        }
+        let mut q = RECT::default();
+        if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            return false;
+        }
+        ends_at((q.left, q.top, q.right, q.bottom), m.rcMonitor.right - m.rcMonitor.left, line, top)
+    }
+}
+fn ends_at((l, t, r, b): (i32, i32, i32, i32), width: i32, line: i32, top: bool) -> bool {
+    // Snapped windows can be a pixel or two off.
+    let edge = if top { t } else { b };
+    (edge - line).abs() <= 2 && (r - l) * 5 >= width * 2
+}
 fn is_shell_overlay(class: &str, exe: &str) -> bool {
     if matches!(class, "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging") {
         return true;
@@ -692,6 +717,13 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_window_ends_at_the_bar_or_does_not() {
+        let half = |b: i32| ends_at((0, 0, 960, b), 1920, 1000, false);
+        assert!(half(1000) && half(999) && !half(990) && !half(1080));
+        assert!(!ends_at((0, 700, 400, 1000), 1920, 1000, false), "a small one that happens to be there");
+        assert!(ends_at((0, 60, 1920, 1080), 1920, 60, true) && !ends_at((0, 200, 1920, 1080), 1920, 60, true));
+    }
     #[test]
     fn a_window_shows_the_icon_it_was_given() {
         unsafe {

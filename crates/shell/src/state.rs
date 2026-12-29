@@ -369,6 +369,8 @@ pub struct State {
     pub active: isize,
     pub attention: HashSet<isize>,
     pub tasks: Vec<Task>,
+    /// Apps that have been asked to start and take a moment.
+    pub starting: Vec<String>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
@@ -464,6 +466,7 @@ impl State {
             attention: Default::default(),
             agents: None,
             tasks: vec![],
+            starting: vec![],
             order: vec![],
             taskbar_pins: vec![],
             shortcuts: vec![],

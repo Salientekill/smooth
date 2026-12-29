@@ -523,22 +523,33 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
-            if !t.windows.is_empty() {
-                let w = if on {
+            // A line under an app that takes its time to start. It becomes the sign that it is open.
+            let starts = st.starting.contains(&t.id);
+            if starts || !t.windows.is_empty() {
+                let w = if starts {
+                    12.0
+                } else if on {
                     16.0
                 } else if t.windows.len() > 1 {
                     9.0
                 } else {
                     4.0
                 };
-                let col = if alert {
+                let col = if starts {
+                    c.accent
+                } else if alert {
                     c.warn
                 } else if on {
                     c.accent
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite {
+                    key: format!("dot:{}", t.id),
+                    r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4),
+                    draw: if starts { Drawn::Breath(col) } else { Drawn::Dot(col) },
+                    magnify: false,
+                });
             }
         });
     }

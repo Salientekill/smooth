@@ -27,6 +27,13 @@ pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
     out
 }
 
+/// Move a whole row aside, as far as there is room between `margin` and `right`.
+pub fn lean<K>(row: &mut [Placed<K>], by: f32, margin: f32, right: f32) {
+    let (Some(first), Some(last)) = (row.first(), row.last()) else { return };
+    let by = by.clamp((margin - first.x).min(0.0), (right - last.x - last.w).max(0.0)).round();
+    row.iter_mut().for_each(|p| p.x += by);
+}
+
 /// One island of a row takes a different width and the others make room for it. `hold` says which
 /// point of it stays where it was: 0 is the left edge, 1 the right one. Who no longer fits is left out.
 pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
@@ -115,6 +122,21 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_row_leans_only_as_far_as_there_is_room() {
+        let start = |by: f32| {
+            let mut r = row(&[Item { kind: 'a', w: 100.0 }, Item { kind: 'b', w: 100.0 }], 300.0, 10.0);
+            assert_eq!(r[0].x, 45.0);
+            lean(&mut r, by, 8.0, 292.0);
+            assert_eq!(r[1].x - r[0].x, 110.0, "they stay together");
+            r[0].x
+        };
+        assert_eq!([start(0.0), start(20.0), start(-20.0), start(500.0), start(-500.0)], [45.0, 65.0, 25.0, 82.0, 8.0]);
+        // A row that is too long already stays as it is.
+        let mut r = row(&[Item { kind: 'a', w: 400.0 }], 300.0, 10.0);
+        lean(&mut r, 30.0, 8.0, 292.0);
+        assert_eq!(r[0].x, -50.0);
+    }
     #[test]
     fn a_dropped_window_stays_on_its_screen() {
         let work = rect(-1920.0, 360.0, 1920.0, 1040.0);

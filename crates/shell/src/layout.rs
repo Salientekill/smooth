@@ -4,7 +4,7 @@ use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{Edge, Island};
-use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
+use smooth_core::layout::{fit_apps, grow, lean, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
 
@@ -49,6 +49,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         }
         room
     });
+    // The middle is where it is with nothing but the pinned apps. For the others only the shorter side makes room, or the whole
+    // bar would move whenever a program opens or closes. Many of them do share it out again.
+    let pinned = st.tasks_on(ctx.monitor).iter().filter(|t| t.pinned).count();
+    let more = (ctx.apps.saturating_sub(pinned) as f32 * bar::SLOT / 2.0).min(bar::SLOT * 1.5);
+    if let Some(at) = placed.iter().position(|p| p.kind == Island::Apps) {
+        let by = if at * 2 + 1 >= placed.len() { more } else { -more };
+        lean(&mut placed, by, MARGIN, corner.as_ref().map_or(ctx.w - MARGIN, |c| c.x - GAP));
+    }
     if let Some((i, s)) = grown {
         // A panel stays over its island, and one from the side opens away from the pill.
         let at = order.iter().position(|o| *o == i).unwrap_or(mid);
@@ -197,6 +205,34 @@ mod tests {
             assert_eq!(r.cx(), button.cx());
             assert_eq!(r.bottom(), ctx.h - MARGIN - bar::PILL_H - 10.0);
         }
+    }
+    /// Opening a program must not move the whole bar.
+    #[test]
+    fn only_one_side_makes_room_for_an_open_app() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let task = |i: usize, pinned| smooth_core::tasks::Task { id: format!("app{i}"), windows: vec![], pinned };
+        let mut at = |order: &[Island], open: usize| {
+            st.cfg.bar.order = order.to_vec();
+            st.tasks = (0..3 + open).map(|i| task(i, i < 3)).collect();
+            islands(&st, &sh, &mut ctx, None).into_iter().map(|(_, r)| r).collect::<Vec<_>>()
+        };
+        let most_left = [Island::Pill, Island::Disk, Island::Memory, Island::Apps, Island::Status];
+        let (rest, one, three) = (at(&most_left, 0), at(&most_left, 1), at(&most_left, 3));
+        assert!((rest[0].x - (1920.0 - rest[4].right())).abs() <= 1.0, "in the middle while only pinned ones are there");
+        for v in [&one, &three] {
+            assert_eq!(v[..3], rest[..3], "these stay");
+            assert_eq!(v[3].x, rest[3].x);
+        }
+        assert_eq!(one[4].x, rest[4].x + bar::SLOT);
+        // With more on the other side it is the other way round.
+        let most_right = [Island::Pill, Island::Apps, Island::Status, Island::Memory, Island::Disk];
+        let (rest, one) = (at(&most_right, 0), at(&most_right, 1));
+        assert_eq!(one[2..], rest[2..]);
+        assert_eq!(one[0].x, rest[0].x - bar::SLOT);
+        // Many of them do not push it to the edge.
+        let (rest, many) = (at(&most_left, 0), at(&most_left, 9));
+        assert!(many[0].x < rest[0].x && many[4].right() <= 1920.0 - MARGIN);
     }
     #[test]
     fn the_button_for_the_desktop_goes_to_the_corner() {

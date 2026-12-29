@@ -6,7 +6,7 @@ use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::bubble::Level;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, ButtonIcon, Count, Detail, DiskShows, Island};
+use smooth_core::config::{Ai, BarButton, ButtonIcon, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -297,20 +297,30 @@ pub fn button_glyph(i: ButtonIcon) -> char {
         ButtonIcon::Code => g::CODE,
         ButtonIcon::Apps => g::APPS,
         ButtonIcon::Bolt => g::BOLT,
+        ButtonIcon::Own => g::FILE,
     }
 }
-/// The buttons that press keys.
+/// What a button looks like, in the middle of `r`.
+pub fn button_picture(ui: &mut Ui, b: &BarButton, r: Rect, size: f32) {
+    if b.icon == ButtonIcon::Own && !b.open.is_empty() {
+        ui.picture(&IconRef::File(b.open.clone()), r.center(size + 4.0, size + 4.0));
+    } else {
+        ui.p.icon(button_glyph(b.icon), r, size, ui.c.text);
+    }
+}
+/// The buttons that press keys or open something.
 fn buttons(f: &mut Flow, st: &State) {
     f.gap(5.0);
     for b in &st.cfg.bar.buttons {
         f.add(38.0, |ui, r| {
             let q = r.center(36.0, 34.0);
-            ui.p.icon(button_glyph(b.icon), q, 17.0, ui.c.text);
-            let s = ui.spot(q, b.label(), 11.0, Act::Play(b.keys.clone()));
+            button_picture(ui, b, q, 17.0);
+            let act = if b.open.is_empty() { Act::Play(b.keys.clone()) } else { Act::Url(b.open.clone()) };
+            let s = ui.spot(q, b.label(), 11.0, act);
             s.alt = Act::Open(What::Menu(Menu::Bar));
             s.tip = Some(b.label().to_string());
             if !b.name.is_empty() {
-                s.detail = b.keys.clone();
+                s.detail = b.does().to_string();
             }
         });
     }

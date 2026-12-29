@@ -66,6 +66,8 @@ pub enum Tick {
     Icons,
     /// Nobody has pressed anything for a new button.
     Record,
+    /// What colour has the window the bar is one with?
+    Seam,
     Switcher,
     Apps,
     Files,
@@ -777,6 +779,7 @@ impl App {
             Tick::Display => self.rebuild(),
             Tick::Icons => self.dirty |= topic::ICONS,
             Tick::Record => self.recorded(None),
+            Tick::Seam => self.seams(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -1319,6 +1322,20 @@ impl App {
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
+            Msg::ChosenPlace(p) => self.button_for(p),
+            Msg::Lost(v) => {
+                if st.lost != v {
+                    st.lost = v;
+                    self.windows();
+                    self.dirty |= topic::APPS | topic::SEARCH;
+                }
+            }
+            Msg::Seam(id, row) => {
+                let color = self.st.pal.beside(&row);
+                if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) {
+                    let _ = s.shade(&self.st, self.motion, color);
+                }
+            }
             Msg::Picked(p) => self.picked(p),
         }
     }
@@ -1547,6 +1564,28 @@ impl App {
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        let st = &self.st;
+        if !st.apps.is_empty() {
+            let pins = st.pins().iter().chain(st.cfg.bar.start_pins.iter().flatten());
+            let mut unknown: Vec<String> = pins.filter(|p| !st.apps.iter().any(|a| a.id == **p)).cloned().collect();
+            unknown.sort();
+            unknown.dedup();
+            // Also when there are none: one of them may be back.
+            if !unknown.is_empty() || !st.lost.is_empty() {
+                jobs::lost(&self.link, unknown);
+            }
+        }
+    }
+    /// Look at the windows the bar goes on from. What is open above them now would be in the way.
+    fn seams(&mut self) {
+        if self.shown.panel.is_some() || self.shown.menu.is_some() {
+            return;
+        }
+        for s in &self.screens {
+            if let Some(row) = s.seam(&self.st) {
+                jobs::seam(&self.link, s.m.id, row);
+            }
+        }
     }
 
     /// Read the list of windows and match them with apps.
@@ -1569,7 +1608,7 @@ impl App {
             owner.insert(w.hwnd, id);
         }
         let pairs: Vec<(isize, String)> = list.iter().map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
-        let pins = st.pins().to_vec();
+        let pins = st.found(st.pins());
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
             // of one's own is in the settings.
@@ -1705,6 +1744,10 @@ impl App {
             }
             let rests = side == Side::Here && self.rested.contains(&id);
             let _ = self.screens[n].shelve(&self.st, self.motion, rests);
+            if self.screens[n].seam(&self.st).is_some() {
+                // Once the window has settled.
+                self.after(Tick::Seam, 250);
+            }
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume and the brightness are.

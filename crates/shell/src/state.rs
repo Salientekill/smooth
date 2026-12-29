@@ -120,6 +120,8 @@ pub enum Field {
     Font,
     /// The name of a button on the bar.
     Button(usize),
+    /// The address a new button is to open.
+    Site,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -186,6 +188,8 @@ pub enum Act {
     Record(usize),
     ButtonIcon(usize),
     ButtonDelete(usize),
+    /// Choose a folder (`true`) or a file for a new button.
+    ButtonPlace(bool),
     CloseWindow(isize),
     Media(os::media::Cmd),
     Timer(i64),
@@ -381,6 +385,8 @@ pub struct State {
     pub starting: Vec<String>,
     /// Which button of the bar the next keys are for.
     pub recording: Option<usize>,
+    /// Pins with nothing to start behind them. They are not shown, but kept: an app can come back.
+    pub lost: Vec<String>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
@@ -478,6 +484,7 @@ impl State {
             tasks: vec![],
             starting: vec![],
             recording: None,
+            lost: vec![],
             order: vec![],
             taskbar_pins: vec![],
             shortcuts: vec![],
@@ -592,6 +599,10 @@ impl State {
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
+    }
+    /// Without those that lead nowhere.
+    pub fn found(&self, pins: &[String]) -> Vec<String> {
+        pins.iter().filter(|p| !self.lost.contains(p)).cloned().collect()
     }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {

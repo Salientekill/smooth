@@ -605,7 +605,7 @@ impl App {
     fn drop_app(&mut self, n: usize, _id: &str) {
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.held = None);
         self.dirty |= topic::APPS;
-        let pins: Vec<String> = self.st.order.iter().filter(|o| self.st.pins().contains(o)).cloned().collect();
+        let pins = smooth_core::tasks::rearranged(&self.st.order, self.st.pins());
         if pins != self.st.pins() {
             self.set(|c| c.bar.pins = Some(pins));
         }

@@ -296,6 +296,8 @@ impl Caret {
 /// What lies behind the whole bar, from one side of the screen to the other.
 pub struct Shelf {
     pub visual: ContainerVisual,
+    color: CompositionColorBrush,
+    line: SpriteVisual,
 }
 impl Shelf {
     /// `at`: its place in pixels. `blur`: what is behind shines through `color`. The `line` is on the side of the window.
@@ -305,19 +307,34 @@ impl Shelf {
         visual.SetOffset(v3(at.x, at.y))?;
         visual.SetSize(v2(at.w, at.h))?;
         visual.SetOpacity(0.0)?;
-        let sheet = |brush: &CompositionBrush, y: f32, h: f32| -> Result<()> {
+        let sheet = |brush: &CompositionBrush, y: f32, h: f32| -> Result<SpriteVisual> {
             let v = c.CreateSpriteVisual()?;
             v.SetOffset(v3(0.0, y))?;
             v.SetSize(v2(at.w, h))?;
             v.SetBrush(brush)?;
-            visual.Children()?.InsertAtTop(&v)
+            visual.Children()?.InsertAtTop(&v)?;
+            Ok(v)
         };
         if blur {
             sheet(&c.CreateHostBackdropBrush()?.cast()?, 0.0, at.h)?;
         }
-        sheet(&c.CreateColorBrushWithColor(ui_color(color))?.cast()?, 0.0, at.h)?;
-        sheet(&c.CreateColorBrushWithColor(ui_color(line))?.cast()?, if line_below { at.h - 1.0 } else { 0.0 }, 1.0)?;
-        Ok(Shelf { visual })
+        let color = c.CreateColorBrushWithColor(ui_color(color))?;
+        sheet(&color.cast()?, 0.0, at.h)?;
+        let line = sheet(&c.CreateColorBrushWithColor(ui_color(line))?.cast()?, if line_below { at.h - 1.0 } else { 0.0 }, 1.0)?;
+        Ok(Shelf { visual, color, line })
+    }
+    /// Go over to another colour. `line`: whether there still is one between the bar and the window.
+    pub fn paint(&self, color: Color, line: bool, time: Duration) -> Result<()> {
+        if time.is_zero() {
+            self.color.StopAnimation(h!("Color"))?;
+            self.color.SetColor(ui_color(color))?;
+        } else {
+            let a = self.color.Compositor()?.CreateColorKeyFrameAnimation()?;
+            a.InsertKeyFrame(1.0, ui_color(color))?;
+            a.SetDuration(span(time))?;
+            self.color.StartAnimation(h!("Color"), &a)?;
+        }
+        fade(&self.line, None, if line { 1.0 } else { 0.0 }, time, Duration::ZERO)
     }
     pub fn show(&self, on: bool, time: Duration) -> Result<()> {
         fade(&self.visual, None, if on { 1.0 } else { 0.0 }, time, Duration::ZERO)

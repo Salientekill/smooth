@@ -152,6 +152,14 @@ impl List<'_, '_, '_> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
+    fn two(&mut self, title: &str, sub: &str, items: [(&str, Act); 2]) {
+        let w = items.iter().map(|i| self.ui.p.measure(i.0, 13.0, 600)).fold(0.0, f32::max) + 32.0;
+        let Some(mut q) = self.row(title, sub, 2.0 * w + 8.0) else { return };
+        for (label, act) in items.into_iter().rev() {
+            self.ui.button(q.cut_right(w).center(w, 32.0), None, label, Kind::Normal, act).detail = title.into();
+            q.cut_right(8.0);
+        }
+    }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
@@ -184,12 +192,17 @@ fn button(l: &mut List, i: usize, b: &BarButton) {
     let about = b.label().to_string();
     ui.icon_button(q.cut_right(32.0).center(30.0, 30.0), g::DELETE, tr("Delete"), Act::ButtonDelete(i)).detail = about.clone();
     q.cut_right(8.0);
-    let keys = if ui.st.recording == Some(i) { tr("Press the keys…") } else { b.keys.as_str() };
-    let w = ui.p.measure(keys, 13.0, 600) + 32.0;
-    ui.button(q.cut_right(w).center(w, 32.0), None, keys, Kind::Normal, Act::Record(i)).detail = about.clone();
+    if b.open.is_empty() {
+        let keys = if ui.st.recording == Some(i) { tr("Press the keys…") } else { b.keys.as_str() };
+        let w = ui.p.measure(keys, 13.0, 600) + 32.0;
+        ui.button(q.cut_right(w).center(w, 32.0), None, keys, Kind::Normal, Act::Record(i)).detail = about.clone();
+    } else {
+        ui.right(b.does(), q.cut_right(190.0), 13.0, 400, ui.c.dim);
+    }
     q.cut_right(12.0);
     let r = q.cut_left(34.0).center(34.0, 32.0);
-    ui.button(r, Some(super::bar::button_glyph(b.icon)), "", Kind::Normal, Act::ButtonIcon(i));
+    ui.button(r, None, "", Kind::Normal, Act::ButtonIcon(i));
+    super::bar::button_picture(ui, b, r, 14.0);
     if let Some(s) = ui.out.spots.last_mut() {
         (s.label, s.detail, s.tip) = (tr("Change the picture").into(), about, Some(tr("Change the picture").into()));
     }
@@ -310,6 +323,8 @@ fn rows(l: &mut List, p: Page) {
                 let new = cfg.bar.buttons.len();
                 let label = if st.recording == Some(new) { tr("Press the keys…") } else { tr("Choose") };
                 l.button(tr("Add a button"), tr("It presses a shortcut for you, such as Win+D"), label, Act::Record(new));
+                l.two(tr("Open a folder or a file"), tr("Programs too, or their shortcuts"), [(tr("Folder"), Act::ButtonPlace(true)), (tr("File"), Act::ButtonPlace(false))]);
+                l.field(tr("Open a website"), "", Field::Site, "example.com");
             }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);

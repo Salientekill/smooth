@@ -12,6 +12,51 @@ use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// A row of the screen. Can take a whole frame, like `under`.
+pub fn row(x: i32, y: i32, w: i32) -> Vec<Color> {
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let map = CreateCompatibleBitmap(screen, w, 1);
+        let old = SelectObject(dc, map.into());
+        let done = BitBlt(dc, 0, 0, w, 1, Some(screen), x, y, SRCCOPY).is_ok();
+        SelectObject(dc, old);
+        let mut px = vec![0u32; w.max(0) as usize];
+        let mut i = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -1, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        let lines = GetDIBits(dc, map, 0, 1, Some(px.as_mut_ptr() as _), &mut i, DIB_RGB_COLORS);
+        let _ = DeleteObject(map.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        if done && lines == 1 {
+            px.into_iter().map(|p| smooth_core::color::rgb(p & 0xFFFFFF)).collect()
+        } else {
+            vec![]
+        }
+    }
+}
+
+/// A folder, or any file. A shortcut stays one: it knows more about the program than its path. Blocks as well.
+pub fn place(folder: bool) -> Option<String> {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let with = d.GetOptions().ok()? | FOS_FORCEFILESYSTEM | if folder { FOS_PICKFOLDERS } else { FOS_NODEREFERENCELINKS };
+        d.SetOptions(with).ok()?;
+        if !folder {
+            // Where the programs are, until another folder was chosen.
+            if let Ok(menu) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_CommonPrograms, KF_FLAG_DEFAULT, None) {
+                let _ = d.SetDefaultFolder(&menu);
+            }
+        }
+        d.Show(None).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+    }
+}
+
 /// Blocks, so call it on its own thread.
 pub fn file() -> Option<String> {
     unsafe {

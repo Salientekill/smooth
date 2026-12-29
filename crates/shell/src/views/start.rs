@@ -15,10 +15,7 @@ const LINE: f32 = 34.0;
 
 /// What is pinned in Start: the user's choice, or else the taskbar's pins.
 pub fn pinned(st: &State) -> Vec<String> {
-    match &st.cfg.bar.start_pins {
-        Some(p) => p.clone(),
-        None => st.pins().to_vec(),
-    }
+    st.found(st.cfg.bar.start_pins.as_deref().unwrap_or(st.pins()))
 }
 /// The apps listed below the pins.
 fn listed(st: &State) -> &[smooth_platform::apps::App] {

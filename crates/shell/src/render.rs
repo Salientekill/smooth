@@ -160,8 +160,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "quick" => What::Quick(Quick::Main),
         "buttons" | "settings-buttons" => {
             use smooth_core::config::{BarButton, ButtonIcon};
-            let button = |name: &str, keys: &str, icon| BarButton { name: name.into(), keys: keys.into(), icon };
+            let button = |name: &str, keys: &str, icon| BarButton { name: name.into(), keys: keys.into(), icon, ..Default::default() };
             st.cfg.bar.buttons = vec![button(tr("Show desktop"), "Win+D", ButtonIcon::Screen), button("", "Ctrl+Shift+M", ButtonIcon::Microphone)];
+            for (open, icon) in [(r"C:\Windows\Media", ButtonIcon::Folder), (r"C:\Windows\regedit.exe", ButtonIcon::Own), ("https://github.com", ButtonIcon::Globe)] {
+                st.cfg.bar.buttons.push(BarButton { open: open.into(), icon, ..Default::default() });
+            }
             st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github));
             st.cfg.repair();
             st.drafts.insert(Field::Button(0), TextBox::new(tr("Show desktop")));

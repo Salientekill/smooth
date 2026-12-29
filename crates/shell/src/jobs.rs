@@ -100,6 +100,12 @@ pub enum Msg {
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    /// What a new button is to open.
+    ChosenPlace(String),
+    /// Pins with nothing to start behind them any more.
+    Lost(Vec<String>),
+    /// The last row of pixels of the window next to the bar of a screen.
+    Seam(isize, Vec<Color>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -612,6 +618,34 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
             .collect();
         link.send(Msg::Wallpaper(small, accent, blurred));
     });
+}
+
+/// Let the user choose what a button opens.
+pub fn choose_place(link: &Link, folder: bool) {
+    let link = link.clone();
+    thread("place", move || {
+        if let Some(p) = crate::pick::place(folder) {
+            link.send(Msg::ChosenPlace(p));
+        }
+    });
+}
+/// Which of these pins, which are in no list of apps, have nothing behind them any more.
+pub fn lost(link: &Link, pins: Vec<String>) {
+    let link = link.clone();
+    thread("pins", move || {
+        let gone = |v: Vec<String>| v.into_iter().filter(|p| !os::apps::exists(p)).collect::<Vec<_>>();
+        let mut v = gone(pins);
+        if !v.is_empty() {
+            // An app that is just being updated is away for a moment.
+            std::thread::sleep(Duration::from_secs(4));
+            v = gone(v);
+        }
+        link.send(Msg::Lost(v));
+    });
+}
+pub fn seam(link: &Link, monitor: isize, (x, y, w): (i32, i32, i32)) {
+    let link = link.clone();
+    thread("seam", move || link.send(Msg::Seam(monitor, crate::pick::row(x, y, w))));
 }
 
 /// Let the user choose a picture for an app.

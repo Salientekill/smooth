@@ -9,6 +9,7 @@ use crate::win;
 use smooth_compose::parts::{Frame, Lens, Shelf};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_core::color::Color;
 use smooth_core::config::{Behind, Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -160,6 +161,8 @@ pub struct Overlay {
     strip_at: Option<Instant>,
     /// What lies behind the bar, which kind it is, and whether it is there now.
     shelf: Option<(Shelf, Behind)>,
+    /// The colour it has from the window next to it.
+    shade: Option<Color>,
     shelved: bool,
     root: ContainerVisual,
     pub bar: Vec<(Island, Surface)>,
@@ -234,6 +237,7 @@ impl Overlay {
             strip: None,
             strip_at: None,
             shelf: None,
+            shade: None,
             shelved: false,
             root,
             bar: vec![],
@@ -326,6 +330,7 @@ impl Overlay {
             let _ = self.root.Children().and_then(|c| c.Remove(&s.visual));
         }
         self.shelved = false;
+        self.shade = None;
     }
     /// Put something behind the bar, or take it away.
     pub fn shelve(&mut self, st: &State, motion: Motion, on: bool) -> Result<()> {
@@ -349,6 +354,22 @@ impl Overlay {
             }
         }
         self.flatten(time)
+    }
+    /// The row of pixels at the end of the window the bar is one with: `x, y, width` on the desktop.
+    pub fn seam(&self, st: &State) -> Option<(i32, i32, i32)> {
+        let joined = self.shelved && matches!(self.shelf, Some((_, Behind::Joined)));
+        // A little inside, past the thin border snapped windows have.
+        let inside = (3.0 * self.scale).round() as i32;
+        self.line(st).filter(|_| joined).map(|y| (self.m.x, if st.cfg.bar.edge == Edge::Top { y + inside } else { y - 1 - inside }, self.m.w))
+    }
+    /// Go on in the colour of that window, or in the usual one.
+    pub fn shade(&mut self, st: &State, motion: Motion, color: Option<Color>) -> Result<()> {
+        let Some((s, Behind::Joined)) = &self.shelf else { return Ok(()) };
+        if self.shade == color {
+            return Ok(());
+        }
+        self.shade = color;
+        s.paint(color.unwrap_or(st.pal.solid), color.is_none(), motion.content_in())
     }
     /// Islands on a shelf they are one with have no edges. A panel always has.
     fn flatten(&self, time: Duration) -> Result<()> {

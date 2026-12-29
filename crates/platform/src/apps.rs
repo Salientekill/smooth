@@ -223,6 +223,21 @@ fn item(id: &str) -> Result<IShellItem> {
     }
 }
 
+/// Whether there is still something to start behind a pin.
+/// `true` also while that cannot be known: the
+/// drive may be plugged in again, and the server may answer later. Slow at times.
+pub fn exists(id: &str) -> bool {
+    if id.starts_with("\\\\") {
+        return true;
+    }
+    match id.get(1..3) {
+        Some(":\\") => Path::new(id).exists() || !Path::new(&id[..3]).exists(),
+        // The list of games says which are here, and this one is not in it.
+        _ if id.starts_with(STEAM) => false,
+        _ => item(id).is_ok(),
+    }
+}
+
 /// The program behind a shortcut, and the arguments it is started with.
 fn behind(id: &str) -> (String, String) {
     let Some(i) = item(id).ok().and_then(|i| i.cast::<IShellItem2>().ok()) else { return Default::default() };
@@ -582,6 +597,19 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_pin_without_anything_behind_it_is_noticed() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let explorer = std::env::var("SystemRoot").unwrap() + r"\explorer.exe";
+        assert!(exists(&explorer) && exists("Microsoft.Windows.Explorer"));
+        assert!(!exists(&(explorer + ".gone")));
+        assert!(!exists("Nobody.HasThis_8wekyb3d8bbwe!App") && !exists("Nobody.Has.This"));
+        // A drive that is not plugged in can come back, and a server can answer later.
+        let free = ('D'..='Z').map(|c| format!(r"{c}:\")).find(|d| !Path::new(d).exists()).unwrap();
+        assert!(exists(&(free + "tool.exe")) && exists(r"\\nobody\tool.exe"));
+    }
     #[test]
     fn a_shortcut_is_asked_again_only_when_it_has_changed() {
         let mut t = Targets::default();

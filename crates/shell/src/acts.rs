@@ -6,7 +6,7 @@ use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use smooth_core::chord::Chord;
-use smooth_core::config::{BarButton, ButtonIcon};
+use smooth_core::config::{place_name, BarButton, ButtonIcon};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -39,7 +39,26 @@ fn known_keys(keys: &str) -> (&'static str, ButtonIcon) {
     }
 }
 
+/// The picture after the one a button has. Only files have one of their own.
+fn next_picture(b: &BarButton) -> ButtonIcon {
+    let own = b.open.contains(":\\") || b.open.starts_with("\\\\");
+    let all: Vec<ButtonIcon> = ButtonIcon::ALL.iter().copied().filter(|i| own || *i != ButtonIcon::Own).collect();
+    all[all.iter().position(|x| *x == b.icon).map_or(0, |i| (i + 1) % all.len())]
+}
+
 impl App {
+    /// A new button that opens a folder, a file or an address.
+    pub fn button_for(&mut self, open: String) {
+        let icon = if open.contains("://") {
+            ButtonIcon::Globe
+        } else if std::path::Path::new(&open).is_dir() {
+            ButtonIcon::Folder
+        } else {
+            ButtonIcon::Own
+        };
+        let name = place_name(&open).to_string();
+        self.set(|c| c.bar.buttons.push(BarButton { name, open, icon, ..Default::default() }));
+    }
     /// Press the keys of a button. They are for the window the user was in, so that one has the keyboard first.
     fn play(&mut self, keys: &str, at: At) {
         let Ok(chord) = keys.parse::<Chord>() else { return };
@@ -74,7 +93,7 @@ impl App {
             Some(b) => b.keys = keys,
             None => {
                 let (name, icon) = known_keys(&keys);
-                c.bar.buttons.push(BarButton { name: name.into(), keys, icon });
+                c.bar.buttons.push(BarButton { name: name.into(), keys, icon, ..Default::default() });
             }
         });
     }
@@ -196,10 +215,13 @@ impl App {
             Act::Record(i) => self.record(i),
             Act::ButtonIcon(i) => self.set(|c| {
                 if let Some(b) = c.bar.buttons.get_mut(i) {
-                    let all = ButtonIcon::ALL;
-                    b.icon = all[(all.iter().position(|x| *x == b.icon).unwrap_or(0) + 1) % all.len()];
+                    b.icon = next_picture(b);
                 }
             }),
+            Act::ButtonPlace(folder) => {
+                self.close(false);
+                jobs::choose_place(&self.link, folder);
+            }
             Act::ButtonDelete(i) => {
                 // The name that is being written belongs to a number, and those change now.
                 self.set_field(None);
@@ -678,6 +700,15 @@ impl App {
                     });
                 }
             }
+            Field::Site => match smooth_core::search::as_url(&text) {
+                Some(url) => {
+                    clear(self);
+                    self.set_field(None);
+                    self.button_for(url);
+                }
+                None if text.trim().is_empty() => {}
+                None => self.say(tr("That is not a web address"), text.trim()),
+            },
             Field::Limits => {
                 // Explorer copies paths in quotes.
                 let from = text.trim().trim_matches('"').to_string();

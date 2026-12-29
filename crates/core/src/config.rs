@@ -26,8 +26,8 @@ choice!(
     Hide { Never, Covered, Always }
 );
 choice!(
-    /// The pictures a button on the bar can have.
-    ButtonIcon { Keyboard, Screen, Picture, Window, Folder, Search, Copy, Microphone, Headphones, Globe, Code, Apps, Bolt }
+    /// The pictures a button on the bar can have. `Own`: that of the file it opens.
+    ButtonIcon { Keyboard, Screen, Picture, Window, Folder, Search, Copy, Microphone, Headphones, Globe, Code, Apps, Bolt, Own }
 );
 choice!(
     /// What is behind the bar while a window ends right above it: the wallpaper, a blur of it, one plain colour, or that
@@ -247,7 +247,7 @@ impl Bar {
     pub const BUTTONS: usize = 8;
 }
 
-/// A button that presses keys for the user.
+/// A button that presses keys for the user, or opens something.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BarButton {
@@ -255,15 +255,38 @@ pub struct BarButton {
     pub name: String,
     /// As `Chord` writes them.
     pub keys: String,
+    /// A folder, a file or an address to open instead.
+    pub open: String,
     pub icon: ButtonIcon,
 }
 impl BarButton {
     pub fn label(&self) -> &str {
         if self.name.is_empty() {
-            &self.keys
+            self.does()
         } else {
             &self.name
         }
+    }
+    /// The keys it presses, or what it opens, in short.
+    pub fn does(&self) -> &str {
+        if self.open.is_empty() {
+            &self.keys
+        } else {
+            place_name(&self.open)
+        }
+    }
+}
+
+/// What to call a folder, a file or an address in a word or two.
+pub fn place_name(place: &str) -> &str {
+    if let Some((_, rest)) = place.split_once("://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        return host.strip_prefix("www.").unwrap_or(host);
+    }
+    let name = place.trim_end_matches('\\').rsplit('\\').next().unwrap_or(place);
+    match name.rsplit_once('.') {
+        Some((stem, end)) if ["lnk", "url", "exe"].iter().any(|e| end.eq_ignore_ascii_case(e)) => stem,
+        _ => name,
     }
 }
 
@@ -536,7 +559,7 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
-        self.bar.buttons.retain(|b| b.keys.parse::<crate::chord::Chord>().is_ok());
+        self.bar.buttons.retain(|b| !b.open.is_empty() || b.keys.parse::<crate::chord::Chord>().is_ok());
         self.bar.buttons.truncate(Bar::BUTTONS);
         // The island is there as long as there is something on it.
         if self.bar.buttons.is_empty() {
@@ -598,10 +621,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn buttons_can_open_something_instead() {
+        let mut c = Config::default();
+        let place = |open: &str| BarButton { open: open.into(), icon: ButtonIcon::Own, ..Default::default() };
+        c.bar.buttons = vec![place(r"C:\Users\me\Music"), place(""), place("https://www.example.com/a?b=c")];
+        c.repair();
+        assert_eq!(c.bar.buttons.iter().map(|b| b.label()).collect::<Vec<_>>(), ["Music", "example.com"]);
+        assert_eq!(Config::parse(&c.text().unwrap()), c);
+        assert_eq!(place_name(r"C:\Menu\Paint.NET 5.lnk"), "Paint.NET 5");
+        assert_eq!(place_name(r"C:\Tools\go.EXE"), "go");
+        assert_eq!(place_name(r"C:\notes.v2"), "notes.v2");
+        assert_eq!(place_name(r"D:\"), "D:");
+        assert_eq!(place_name("http://localhost:8080/x"), "localhost:8080");
+    }
+    #[test]
     fn buttons_come_with_their_island() {
         let mut c = Config::default();
         assert!(!c.bar.order.contains(&Island::Buttons));
-        let button = |keys: &str| BarButton { name: "x".into(), keys: keys.into(), icon: ButtonIcon::Screen };
+        let button = |keys: &str| BarButton { name: "x".into(), keys: keys.into(), icon: ButtonIcon::Screen, ..Default::default() };
         c.bar.buttons = vec![button("Win+D"), button("nonsense")];
         c.repair();
         assert_eq!((c.bar.buttons.len(), c.bar.order.contains(&Island::Buttons)), (1, true));

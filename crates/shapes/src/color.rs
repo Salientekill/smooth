@@ -146,6 +146,22 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// The colour that goes on from a window whose last row of pixels is `edge`: the one most of it has. `None` if there is no
+    /// such colour, or if it would make what is written on the bar hard to read.
+    pub fn beside(&self, edge: &[Color]) -> Option<Color> {
+        let near = |c: &Color| [c.r, c.g, c.b].map(|v| (v * 15.0).round() as u8);
+        let mut groups = std::collections::HashMap::<[u8; 3], (f32, [f32; 3])>::new();
+        for c in edge {
+            let (n, sum) = groups.entry(near(c)).or_default();
+            *n += 1.0;
+            for (s, v) in sum.iter_mut().zip([c.r, c.g, c.b]) {
+                *s += v;
+            }
+        }
+        let (n, sum) = groups.into_values().max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let c = Color { r: sum[0] / n, g: sum[1] / n, b: sum[2] / n, a: 1.0 };
+        (n >= edge.len() as f32 * 0.4 && self.text.contrast(c) >= 7.0).then_some(c)
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
@@ -208,6 +224,23 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_bar_goes_on_in_the_colour_of_the_window() {
+        let (dark, light) = (Palette::new(true, rgb(0x5080FF), 0.7), Palette::new(false, rgb(0x5080FF), 0.7));
+        let row = |parts: &[(u32, usize)]| parts.iter().flat_map(|(c, n)| vec![rgb(*c); *n]).collect::<Vec<_>>();
+        let hex = |c: Option<Color>| c.map(|c| c.hex().to_lowercase());
+        let grey = hex(Some(rgb(0x202020)));
+        // A few words and buttons in the row do not count.
+        assert_eq!(hex(dark.beside(&row(&[(0x202020, 80), (0xFFFFFF, 12), (0xE04040, 8)]))), grey);
+        // What is written on it has to stay readable.
+        assert_eq!(dark.beside(&row(&[(0xFFFFFF, 100)])), None);
+        assert_eq!(hex(light.beside(&row(&[(0xFFFFFF, 100)]))), hex(Some(rgb(0xFFFFFF))));
+        assert_eq!(light.beside(&row(&[(0x202020, 100)])), None);
+        // A picture has no colour of its own.
+        let many: Vec<Color> = (0..100).map(|i| rgb(i * 0x020101)).collect();
+        assert_eq!(dark.beside(&many), None);
+        assert_eq!(dark.beside(&[]), None);
+    }
     #[test]
     fn hsl_round_trip() {
         for c in [0x336699, 0xffcc00, 0x10ff80, 0x7f7f7f, 0xd76689] {

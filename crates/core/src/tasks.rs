@@ -155,6 +155,17 @@ pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> V
     out
 }
 
+/// The pins in the order they were put in on the bar. Those that are not shown there stay where they were.
+pub fn rearranged(order: &[String], pins: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = order.iter().filter(|o| pins.contains(o)).cloned().collect();
+    for (i, p) in pins.iter().enumerate() {
+        if !out.contains(p) {
+            out.insert(i.min(out.len()), p.clone());
+        }
+    }
+    out
+}
+
 /// A window that names itself like a shortcut on the taskbar belongs to that one: it is how the profiles of a browser
 /// stay apart. Apps in the list keep their own names.
 pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &str)]) -> Option<&'a str> {
@@ -170,6 +181,13 @@ mod tests {
     }
     fn ids(t: &[Task]) -> String {
         t.iter().map(|t| t.id.as_str()).collect()
+    }
+    #[test]
+    fn a_pin_that_is_not_shown_survives_a_new_order() {
+        let pins = s(&["a", "gone", "b", "c"]);
+        assert_eq!(rearranged(&s(&["c", "x", "a", "b"]), &pins), s(&["c", "gone", "a", "b"]));
+        assert_eq!(rearranged(&s(&["a", "b", "c"]), &pins), pins, "nothing was moved");
+        assert_eq!(rearranged(&[], &s(&["gone"])), s(&["gone"]));
     }
     #[test]
     fn steam_shortcuts_can_have_different_titles() {

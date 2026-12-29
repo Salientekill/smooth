@@ -118,6 +118,8 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    /// The name of a button on the bar.
+    Button(usize),
     Filter,
     /// The search in what was copied.
     Clips,
@@ -178,6 +180,12 @@ pub enum Act {
     EndProgram(String),
     Window(isize),
     ShowDesktop,
+    /// Press these keys for the user.
+    Play(String),
+    /// Listen for the keys of a button. The one after the last is a new one.
+    Record(usize),
+    ButtonIcon(usize),
+    ButtonDelete(usize),
     CloseWindow(isize),
     Media(os::media::Cmd),
     Timer(i64),
@@ -371,6 +379,8 @@ pub struct State {
     pub tasks: Vec<Task>,
     /// Apps that have been asked to start and take a moment.
     pub starting: Vec<String>,
+    /// Which button of the bar the next keys are for.
+    pub recording: Option<usize>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
@@ -467,6 +477,7 @@ impl State {
             agents: None,
             tasks: vec![],
             starting: vec![],
+            recording: None,
             order: vec![],
             taskbar_pins: vec![],
             shortcuts: vec![],

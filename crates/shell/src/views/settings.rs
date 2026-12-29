@@ -177,6 +177,27 @@ macro_rules! picks {
     };
 }
 
+/// A button of the bar: its picture, its name and its keys.
+fn button(l: &mut List, i: usize, b: &BarButton) {
+    let Some(mut q) = l.row("", "", 0.0) else { return };
+    let ui = &mut *l.ui;
+    let about = b.label().to_string();
+    ui.icon_button(q.cut_right(32.0).center(30.0, 30.0), g::DELETE, tr("Delete"), Act::ButtonDelete(i)).detail = about.clone();
+    q.cut_right(8.0);
+    let keys = if ui.st.recording == Some(i) { tr("Press the keys…") } else { b.keys.as_str() };
+    let w = ui.p.measure(keys, 13.0, 600) + 32.0;
+    ui.button(q.cut_right(w).center(w, 32.0), None, keys, Kind::Normal, Act::Record(i)).detail = about.clone();
+    q.cut_right(12.0);
+    let r = q.cut_left(34.0).center(34.0, 32.0);
+    ui.button(r, Some(super::bar::button_glyph(b.icon)), "", Kind::Normal, Act::ButtonIcon(i));
+    if let Some(s) = ui.out.spots.last_mut() {
+        (s.label, s.detail, s.tip) = (tr("Change the picture").into(), about, Some(tr("Change the picture").into()));
+    }
+    q.cut_left(10.0);
+    let w = q.w.min(230.0);
+    ui.field(q.cut_left(w).center(w, 34.0), Field::Button(i), tr("Name"), None, 13.0);
+}
+
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
@@ -192,6 +213,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Buttons => tr("Shortcut buttons"),
     }
 }
 
@@ -273,12 +295,21 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Temperature"), "", cfg.bar.temperature, |c| c.bar.temperature ^= true);
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !matches!(i, Island::Tray | Island::Buttons)) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+            }
+            l.section(tr("Shortcut buttons"));
+            for (i, b) in cfg.bar.buttons.iter().enumerate() {
+                button(l, i, b);
+            }
+            if cfg.bar.buttons.len() < Bar::BUTTONS {
+                let new = cfg.bar.buttons.len();
+                let label = if st.recording == Some(new) { tr("Press the keys…") } else { tr("Choose") };
+                l.button(tr("Add a button"), tr("It presses a shortcut for you, such as Win+D"), label, Act::Record(new));
             }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);

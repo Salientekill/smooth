@@ -62,6 +62,10 @@ pub enum Tick {
     Haul,
     /// Icons of what is being started hop again.
     Starting,
+    /// Pictures have arrived.
+    Icons,
+    /// Nobody has pressed anything for a new button.
+    Record,
     Switcher,
     Apps,
     Files,
@@ -771,6 +775,8 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
+            Tick::Icons => self.dirty |= topic::ICONS,
+            Tick::Record => self.recorded(None),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -798,6 +804,9 @@ impl App {
                     return;
                 }
                 self.active = on;
+                if !on {
+                    self.recorded(None);
+                }
                 if self.tray_menu.is_some() {
                     self.tray_foreground(false);
                     return;
@@ -1143,7 +1152,8 @@ impl App {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
-                self.dirty |= topic::ICONS;
+                // Many come one after the other, and each would have everything painted again.
+                self.after(Tick::Icons, 40);
             }
             Msg::Apps(v) => {
                 if st.apps == v {
@@ -1198,8 +1208,10 @@ impl App {
                 self.dirty |= topic::APPS | topic::STATS;
             }
             Msg::Recent(v) => {
-                st.recent = v;
-                self.dirty |= topic::SEARCH;
+                if st.recent != v {
+                    st.recent = v;
+                    self.dirty |= topic::SEARCH;
+                }
             }
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
@@ -1454,7 +1466,7 @@ impl App {
             self.level_shown(what);
         }
     }
-    fn take_keys(&self) {
+    pub fn take_keys(&self) {
         let g = &self.st.cfg.general;
         let on = !self.run.trial && !self.game;
         let win_only = !self.run.trial && self.game && g.win_key;
@@ -1905,6 +1917,7 @@ impl App {
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                self.button_names();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
             }
@@ -1913,6 +1926,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.recorded(None);
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
@@ -2371,6 +2385,9 @@ impl App {
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
         }
+        if was.bar.buttons != now.bar.buttons {
+            self.button_names();
+        }
         if was.bar.behind != now.bar.behind {
             self.reserve();
             self.after(Tick::Look, 0);
@@ -2379,6 +2396,13 @@ impl App {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;
+    }
+
+    /// What the fields for the names of the buttons begin with.
+    fn button_names(&mut self) {
+        for (i, b) in self.st.cfg.bar.buttons.iter().enumerate() {
+            self.st.drafts.insert(Field::Button(i), TextBox::new(&b.name));
+        }
     }
 
     /// Files that were busy when the program started: put what is in them together with what there is by now.

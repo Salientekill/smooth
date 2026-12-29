@@ -1,6 +1,7 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
 use crate::Post;
+use smooth_core::chord::{Chord, Heard, Recorder};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
@@ -33,6 +34,8 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// What was pressed while `RECORDING`.
+    Heard(Heard),
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
 }
@@ -46,6 +49,13 @@ pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
+/// Since when the next shortcut is only listened to, in milliseconds since the start of Windows; 0 for not at all. Nobody
+/// else gets the keys meanwhile, so it ends by itself.
+static RECORDING: AtomicU64 = AtomicU64::new(0);
+const LISTEN: u64 = 10_000;
+pub fn record(on: bool) {
+    RECORDING.store(if on { unsafe { GetTickCount64() }.max(1) } else { 0 }, Relaxed);
+}
 static THREAD: AtomicU32 = AtomicU32::new(0);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
@@ -312,7 +322,36 @@ fn native(v: VIRTUAL_KEY, shift: bool) -> bool {
     }
 }
 
+/// Listens for one shortcut. What was pressed for it stays hidden from everybody until it is let go, also after the end.
+struct Ear {
+    recorder: Recorder,
+    kept: [bool; 256],
+}
+impl Default for Ear {
+    fn default() -> Self {
+        Ear { recorder: Recorder::default(), kept: [false; 256] }
+    }
+}
+impl Ear {
+    /// Whether to keep the key, and what has been heard.
+    fn step(&mut self, vk: u16, down: bool, listening: bool) -> (bool, Option<Heard>) {
+        let i = vk as usize & 255;
+        if !listening {
+            self.recorder = Recorder::default();
+            let mine = self.kept[i];
+            self.kept[i] &= down;
+            return (mine, None);
+        }
+        let mine = self.kept[i];
+        self.kept[i] = down;
+        let heard = self.recorder.step(vk, down);
+        // What was down before has to be let go where it went down.
+        (down || mine || heard.is_some(), heard)
+    }
+}
+
 thread_local! {
+    static EAR: RefCell<Ear> = RefCell::default();
     static STATE: RefCell<(Machine, Option<Post<Key>>)> = RefCell::new((Machine::default(), None));
 }
 
@@ -326,6 +365,22 @@ fn mask_key() -> bool {
 
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
+}
+/// Press a shortcut as if a finger did: whoever answers it, Windows, the shell itself or the program in front, does so now.
+pub fn play(c: Chord) {
+    let key = |v: VIRTUAL_KEY, up: bool| {
+        // These share their number on the pad with others, and are told apart by this.
+        let far = matches!(v.0, 0x21..=0x28 | 0x2C..=0x2E | 0x5B..=0x5D | 0xAD..=0xB3);
+        let flags = if up { KEYEVENTF_KEYUP } else { Default::default() } | if far { KEYEVENTF_EXTENDEDKEY } else { Default::default() };
+        let scan = unsafe { MapVirtualKeyW(v.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, wScan: scan, dwFlags: flags, ..Default::default() } } }
+    };
+    let with = [(c.win, VK_LWIN), (c.ctrl, VK_LCONTROL), (c.alt, VK_LMENU), (c.shift, VK_LSHIFT)];
+    let all: Vec<VIRTUAL_KEY> = with.into_iter().filter(|w| w.0).map(|w| w.1).chain([VIRTUAL_KEY(c.key)]).collect();
+    let keys: Vec<INPUT> = all.iter().map(|k| key(*k, false)).chain(all.iter().rev().map(|k| key(*k, true))).collect();
+    unsafe {
+        SendInput(&keys, size_of::<INPUT>() as i32);
+    }
 }
 /// Press Ctrl+V for the user.
 pub fn paste() {
@@ -345,6 +400,15 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
+                let since = RECORDING.load(Relaxed);
+                let (keep, heard) = EAR.with_borrow_mut(|e| e.step(k.vkCode as u16, down, since != 0 && GetTickCount64().saturating_sub(since) < LISTEN));
+                if let Some(h) = heard {
+                    RECORDING.store(0, Relaxed);
+                    STATE.with_borrow(|(_, post)| post.iter().for_each(|p| p(Key::Heard(h))));
+                }
+                if keep {
+                    return LRESULT(1);
+                }
                 let on = On {
                     win_only: WIN_ONLY.load(Relaxed),
                     win: WIN.load(Relaxed),
@@ -444,6 +508,23 @@ mod tests {
     const ALT: u16 = VK_LMENU.0;
     const TAB: u16 = VK_TAB.0;
 
+    #[test]
+    fn a_recorded_shortcut_reaches_nobody() {
+        let mut e = Ear::default();
+        const D: u16 = VK_D.0;
+        // Nothing is kept while nobody listens.
+        assert_eq!(e.step(D, true, false), (false, None));
+        assert_eq!(e.step(D, false, false), (false, None));
+        // A finger was on Ctrl already: its release goes where the press went.
+        assert_eq!(e.step(VK_LCONTROL.0, false, true), (false, None));
+        assert_eq!(e.step(LWIN, true, true), (true, None));
+        assert_eq!(e.step(D, true, true), (true, Some(Heard::Chord("Win+D".parse().unwrap()))));
+        // Heard. The fingers are still on them, and D repeats.
+        assert_eq!(e.step(D, true, false), (true, None));
+        assert_eq!(e.step(D, false, false), (true, None));
+        assert_eq!(e.step(LWIN, false, false), (true, None));
+        assert_eq!(e.step(D, true, false), (false, None));
+    }
     #[test]
     fn win_alone_opens_start_and_hides_it_from_windows() {
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (LWIN, true), (LWIN, false)]);

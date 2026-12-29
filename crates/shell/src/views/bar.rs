@@ -6,7 +6,7 @@ use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::bubble::Level;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
+use smooth_core::config::{Ai, ButtonIcon, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -147,7 +147,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray => None,
+        Island::Status | Island::Apps | Island::Tray | Island::Buttons => None,
     }
 }
 
@@ -282,6 +282,41 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+pub fn button_glyph(i: ButtonIcon) -> char {
+    match i {
+        ButtonIcon::Keyboard => g::KEYBOARD,
+        ButtonIcon::Screen => g::SCREEN,
+        ButtonIcon::Picture => g::PICTURE,
+        ButtonIcon::Window => g::WINDOW,
+        ButtonIcon::Folder => g::FOLDER,
+        ButtonIcon::Search => g::SEARCH,
+        ButtonIcon::Copy => g::COPY,
+        ButtonIcon::Microphone => g::MIC,
+        ButtonIcon::Headphones => g::HEADPHONES,
+        ButtonIcon::Globe => g::GLOBE,
+        ButtonIcon::Code => g::CODE,
+        ButtonIcon::Apps => g::APPS,
+        ButtonIcon::Bolt => g::BOLT,
+    }
+}
+/// The buttons that press keys.
+fn buttons(f: &mut Flow, st: &State) {
+    f.gap(5.0);
+    for b in &st.cfg.bar.buttons {
+        f.add(38.0, |ui, r| {
+            let q = r.center(36.0, 34.0);
+            ui.p.icon(button_glyph(b.icon), q, 17.0, ui.c.text);
+            let s = ui.spot(q, b.label(), 11.0, Act::Play(b.keys.clone()));
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+            s.tip = Some(b.label().to_string());
+            if !b.name.is_empty() {
+                s.detail = b.keys.clone();
+            }
+        });
+    }
+    f.gap(5.0);
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -289,6 +324,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Buttons => return buttons(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);

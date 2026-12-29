@@ -4,7 +4,10 @@ use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
 use smooth_core::removal::{self, Entries, Entry, Remove};
 use smooth_core::tasks::Shortcut;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
@@ -413,8 +416,25 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
     }
 }
 
+/// Where shortcuts lead, as long as they do not change. Windows takes some milliseconds for each.
+#[derive(Default)]
+struct Targets(HashMap<PathBuf, (SystemTime, Option<String>)>);
+impl Targets {
+    fn get(&mut self, link: &Path, changed: SystemTime, read: impl FnOnce() -> Option<String>) -> Option<String> {
+        match self.0.get(link) {
+            Some((at, t)) if *at == changed => t.clone(),
+            _ => {
+                let t = read();
+                self.0.insert(link.to_path_buf(), (changed, t.clone()));
+                t
+            }
+        }
+    }
+}
+
 /// Recently used documents, newest first: name and full path.
 pub fn recent(max: usize) -> Vec<(String, String)> {
+    static KNOWN: Mutex<Option<Targets>> = Mutex::new(None);
     let Some(dir) = std::env::var_os("APPDATA") else { return vec![] };
     let dir = PathBuf::from(dir).join(r"Microsoft\Windows\Recent");
     let mut v: Vec<_> = std::fs::read_dir(dir)
@@ -425,9 +445,13 @@ pub fn recent(max: usize) -> Vec<(String, String)> {
         .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
         .collect();
     v.sort_by_key(|x| std::cmp::Reverse(x.0));
+    v.truncate(max * 4);
+    let mut known = KNOWN.lock().unwrap();
+    let known = known.get_or_insert_with(Targets::default);
+    known.0.retain(|k, _| v.iter().any(|x| x.1 == *k));
     let mut out: Vec<(String, String)> = vec![];
-    for (_, p) in v.into_iter().take(max * 4) {
-        if let Some(t) = link_target(&p.to_string_lossy()) {
+    for (changed, p) in v {
+        if let Some(t) = known.get(&p, changed, || link_target(&p.to_string_lossy())) {
             let path = Path::new(&t);
             // Do not wake a sleeping network share just to list it.
             if !t.starts_with("\\\\") && path.is_file() && !out.iter().any(|o| o.1 == t) {
@@ -558,6 +582,16 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_shortcut_is_asked_again_only_when_it_has_changed() {
+        let mut t = Targets::default();
+        let (link, at) = (Path::new("a.lnk"), SystemTime::UNIX_EPOCH);
+        assert_eq!(t.get(link, at, || Some("x".into())).as_deref(), Some("x"));
+        assert_eq!(t.get(link, at, || panic!("asked again")).as_deref(), Some("x"));
+        assert_eq!(t.get(link, at + std::time::Duration::from_secs(1), || None), None);
+        // One that leads nowhere is remembered too.
+        assert_eq!(t.get(link, at + std::time::Duration::from_secs(1), || panic!("asked again")), None);
+    }
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };

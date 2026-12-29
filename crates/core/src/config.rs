@@ -26,6 +26,10 @@ choice!(
     Hide { Never, Covered, Always }
 );
 choice!(
+    /// The pictures a button on the bar can have.
+    ButtonIcon { Keyboard, Screen, Picture, Window, Folder, Search, Copy, Microphone, Headphones, Globe, Code, Apps, Bolt }
+);
+choice!(
     /// What is behind the bar while a window ends right above it: the wallpaper, a blur of it, one plain colour, or that
     /// colour with the islands lying on it without edges of their own.
     Behind { Nothing, Blurred, Plain, Joined }
@@ -110,6 +114,8 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    /// Those of `Bar::buttons`.
+    Buttons,
 }
 
 impl Island {
@@ -127,6 +133,7 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::Buttons,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -216,6 +223,7 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    pub buttons: Vec<BarButton>,
 }
 
 impl Bar {
@@ -235,6 +243,28 @@ impl Bar {
 impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+    /// More than this would leave no room for anything else.
+    pub const BUTTONS: usize = 8;
+}
+
+/// A button that presses keys for the user.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BarButton {
+    /// Empty: the keys say it.
+    pub name: String,
+    /// As `Chord` writes them.
+    pub keys: String,
+    pub icon: ButtonIcon,
+}
+impl BarButton {
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            &self.keys
+        } else {
+            &self.name
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -384,6 +414,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            buttons: vec![],
         }
     }
 }
@@ -505,6 +536,15 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        self.bar.buttons.retain(|b| b.keys.parse::<crate::chord::Chord>().is_ok());
+        self.bar.buttons.truncate(Bar::BUTTONS);
+        // The island is there as long as there is something on it.
+        if self.bar.buttons.is_empty() {
+            self.bar.order.retain(|i| *i != Island::Buttons);
+        } else if !self.bar.order.contains(&Island::Buttons) {
+            let at = self.bar.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+            self.bar.order.insert(at, Island::Buttons);
+        }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -557,6 +597,22 @@ impl Config {
 mod tests {
     use super::*;
 
+    #[test]
+    fn buttons_come_with_their_island() {
+        let mut c = Config::default();
+        assert!(!c.bar.order.contains(&Island::Buttons));
+        let button = |keys: &str| BarButton { name: "x".into(), keys: keys.into(), icon: ButtonIcon::Screen };
+        c.bar.buttons = vec![button("Win+D"), button("nonsense")];
+        c.repair();
+        assert_eq!((c.bar.buttons.len(), c.bar.order.contains(&Island::Buttons)), (1, true));
+        assert_eq!(Config::parse(&c.text().unwrap()), c);
+        c.bar.buttons.clear();
+        c.repair();
+        assert!(!c.bar.order.contains(&Island::Buttons));
+        c.bar.buttons = vec![button("F5"); 20];
+        c.repair();
+        assert_eq!(c.bar.buttons.len(), Bar::BUTTONS);
+    }
     #[test]
     fn changes_go_on_top_of_a_file_found_late() {
         let mut file = Config::default();

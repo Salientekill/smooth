@@ -158,6 +158,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "buttons" | "settings-buttons" => {
+            use smooth_core::config::{BarButton, ButtonIcon};
+            let button = |name: &str, keys: &str, icon| BarButton { name: name.into(), keys: keys.into(), icon };
+            st.cfg.bar.buttons = vec![button(tr("Show desktop"), "Win+D", ButtonIcon::Screen), button("", "Ctrl+Shift+M", ButtonIcon::Microphone)];
+            st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github));
+            st.cfg.repair();
+            st.drafts.insert(Field::Button(0), TextBox::new(tr("Show desktop")));
+            if name == "buttons" {
+                return Some(vec![]);
+            }
+            st.recording = Some(1);
+            What::Settings(Page::Bar)
+        }
         "tray-quick" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", "Explorer"),

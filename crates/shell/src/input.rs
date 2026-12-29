@@ -9,6 +9,7 @@ use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
 use smooth_core::bubble::Level;
+use smooth_core::chord::Heard;
 use smooth_core::config::{Bar, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
@@ -350,6 +351,7 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
+        self.recorded(None);
         if !matches!(self.grab, Grab::None) {
             // Any other button means "never mind". What was being dragged must not stay where it is.
             win::capture(None);
@@ -1071,6 +1073,8 @@ impl App {
             }
         };
         match k {
+            Key::Heard(Heard::Chord(c)) => self.recorded(Some(c)),
+            Key::Heard(Heard::Nothing) => self.recorded(None),
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),

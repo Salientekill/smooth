@@ -1,17 +1,19 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
-use crate::jobs;
+use crate::jobs::{self, Msg};
 use crate::overlay::{floats, grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::chord::Chord;
+use smooth_core::config::{BarButton, ButtonIcon};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, keys, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -25,7 +27,57 @@ pub struct At {
     pub y: f32,
 }
 
+/// What to call a new button, and its picture, for shortcuts everybody knows.
+fn known_keys(keys: &str) -> (&'static str, ButtonIcon) {
+    match keys {
+        "Win+D" => (tr("Show desktop"), ButtonIcon::Screen),
+        "Win+Shift+S" | "PrintScreen" => (tr("Screenshot"), ButtonIcon::Picture),
+        "Ctrl+Shift+Esc" => (tr("Task Manager"), ButtonIcon::Apps),
+        "Win+E" => ("", ButtonIcon::Folder),
+        "Win+Tab" => ("", ButtonIcon::Window),
+        _ => ("", ButtonIcon::Keyboard),
+    }
+}
+
 impl App {
+    /// Press the keys of a button. They are for the window the user was in, so that one has the keyboard first.
+    fn play(&mut self, keys: &str, at: At) {
+        let Ok(chord) = keys.parse::<Chord>() else { return };
+        self.close(true);
+        // Windows does not let programs press this one.
+        if keys == "Win+L" {
+            return self.act(Act::Session(Session::Lock), at);
+        }
+        util::thread("button", move || {
+            std::thread::sleep(Duration::from_millis(60));
+            keys::play(chord);
+        });
+    }
+    /// Listen for the keys of a button. Until they come nobody else gets any, so there are many ways out of it.
+    fn record(&mut self, i: usize) {
+        self.set_field(None);
+        self.st.recording = Some(i);
+        keys::record(true);
+        keys::start(self.link.post(Msg::Key));
+        self.later(Tick::Record, 10_000);
+        self.dirty |= topic::VIEW;
+    }
+    /// The end of that, with what was heard if anything was.
+    pub fn recorded(&mut self, chord: Option<Chord>) {
+        let Some(i) = self.st.recording.take() else { return };
+        keys::record(false);
+        self.cancel(Tick::Record);
+        self.take_keys();
+        self.dirty |= topic::VIEW;
+        let Some(keys) = chord.map(|c| c.to_string()) else { return };
+        self.set(|c| match c.bar.buttons.get_mut(i) {
+            Some(b) => b.keys = keys,
+            None => {
+                let (name, icon) = known_keys(&keys);
+                c.bar.buttons.push(BarButton { name: name.into(), keys, icon });
+            }
+        });
+    }
     pub fn show_desktop(&mut self) {
         self.close(false);
         if !taskbar::toggle_desktop() {
@@ -140,6 +192,23 @@ impl App {
                 wins::activate(h);
             }
             Act::ShowDesktop => self.show_desktop(),
+            Act::Play(keys) => self.play(&keys, at),
+            Act::Record(i) => self.record(i),
+            Act::ButtonIcon(i) => self.set(|c| {
+                if let Some(b) = c.bar.buttons.get_mut(i) {
+                    let all = ButtonIcon::ALL;
+                    b.icon = all[(all.iter().position(|x| *x == b.icon).unwrap_or(0) + 1) % all.len()];
+                }
+            }),
+            Act::ButtonDelete(i) => {
+                // The name that is being written belongs to a number, and those change now.
+                self.set_field(None);
+                self.set(|c| {
+                    if i < c.bar.buttons.len() {
+                        c.bar.buttons.remove(i);
+                    }
+                });
+            }
             Act::CloseWindow(h) => {
                 wins::close(h);
                 self.st.wins.retain(|x| x.hwnd != h);
@@ -626,7 +695,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Button(_) => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -636,6 +705,11 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Button(i) => self.set(|c| {
+                if let Some(b) = c.bar.buttons.get_mut(i) {
+                    b.name = t;
+                }
+            }),
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

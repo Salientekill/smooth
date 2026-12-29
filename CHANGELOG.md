@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.4
+
+### New
+
+- The buttons on the bar can also open a folder, a file, a program or a website. Add them under Settings → Bar → Shortcut buttons.
+
+### Better
+
+- With "Behind the bar" set to "Joined", the bar takes the colour of the window next to it and follows when that changes. If the colour
+  would make the bar hard to read, it keeps its own.
+- Pinned apps that are no longer installed disappear from the bar and from Start. They return if the app does.
+
 ## 0.6.3
 
 ### New

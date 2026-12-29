@@ -3,6 +3,21 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.3
+
+### New
+
+- Buttons on the bar that press a shortcut for you, such as Win+D or Ctrl+Shift+Esc. Press the keys you want under Settings → Bar →
+  Shortcut buttons, and give each a name and a picture.
+- Choose what is behind the bar while a window is maximized: a blur of the wallpaper, one plain colour, or a single bar that joins the
+  window. It is "Behind the bar" under Settings → Bar.
+
+### Better
+
+- Icons no longer hop until a program is there. If it takes longer, a line breathes under the icon and becomes the sign that it is open.
+- The bar keeps still when a program opens: only its shorter side makes room.
+- Start needs about a fifth of the processor time to open, and answers a click sooner.
+
 ## 0.6.2
 
 ### Better
